@@ -14,6 +14,7 @@ export default async function handler(req, res) {
     return sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
   }
 
+  // Restrict direct push API to operational roles (hq / reception / teacher)
   const auth = await requireAuth(req, ['hq', 'reception', 'teacher']);
   if (!auth.ok) {
     return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
@@ -59,6 +60,7 @@ export default async function handler(req, res) {
       return sendJson(res, 403, { ok: false, error: '無効化されたアカウントには通知送信できません' });
     }
 
+    // Teacher can only message linked students/parents or self
     if (auth.user.role === 'teacher') {
       const allowed =
         String(targetAccount.id) === String(auth.user.id) ||
@@ -75,13 +77,14 @@ export default async function handler(req, res) {
       }
     }
 
-    if (auth.user.role === 'reception') {
-      const senderBr = String(auth.user.branch || '').trim();
-      const hasAllBr = Boolean(auth.user.allBranchesAccess) || senderBr === '全支部' || senderBr === '本部';
-      const targetBr = String(targetAccount.branch || '').trim();
-      if (!hasAllBr && (!senderBr || !targetBr || targetBr !== senderBr)) {
-        return sendJson(res, 403, { ok: false, error: '他支部のアカウントへLINE通知を送信する権限がありません' });
-      }
+    // Reception can only message accounts in their branch (unless explicit all-branch)
+   if (auth.user.role === 'reception') {
+     const senderBr = String(auth.user.branch || '').trim();
+     const hasAllBr = Boolean(auth.user.allBranchesAccess) || senderBr === '全支部' || senderBr === '本部';
+     const targetBr = String(targetAccount.branch || '').trim();
+     if (!hasAllBr && (!senderBr || !targetBr || targetBr !== senderBr)) {
+       return sendJson(res, 403, { ok: false, error: '他支部のアカウントへLINE通知を送信する権限がありません' });
+     }
     }
 
     const resolvedTo = String(targetAccount.lineUserId || '').trim();

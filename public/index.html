@@ -523,6 +523,7 @@
                 <th>未入金額</th>
                 <th>状態</th>
                 <th>CSV結果備考</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody id="unpaidTableBody"></tbody>
@@ -1397,38 +1398,63 @@ function escapeHtml(v) {
         : '<option value="">該当枠に空き講師がありません</option>';
     }
 
+    function normalizeQuotaStudentKey(rawName) {
+      return String(rawName || '')
+        .replace(/（.*?）|\(.*?\)/g, '')
+        .replace(/[\s　]+/g, '')
+        .trim()
+        .toLowerCase();
+    }
+
     function getQuotaStudentsList() {
-      const base = Array.isArray(state.students) ? [...state.students] : [];
-      const seenNames = new Set(base.map((s) => String(s?.name || '').trim()).filter(Boolean));
-      const extraNames = new Set();
+      const base = Array.isArray(state.students) ? state.students.map((s) => ({ ...s })) : [];
+      const byNormKey = new Map();
+      base.forEach((s) => {
+        const k = normalizeQuotaStudentKey(s?.name);
+        if (k) byNormKey.set(k, s);
+      });
+
+      const extraMap = new Map();
+      const registerCandidate = (rawName, info = {}) => {
+        const cleanName = String(rawName || '').trim();
+        if (!cleanName || cleanName === '空き') return;
+        const k = normalizeQuotaStudentKey(cleanName);
+        if (!k) return;
+        if (byNormKey.has(k)) {
+          const existing = byNormKey.get(k);
+          if (!existing.branch && info.branch) existing.branch = info.branch;
+          if (!existing.grade && info.grade) existing.grade = info.grade;
+          return;
+        }
+        const prev = extraMap.get(k) || { name: cleanName, branch: '', grade: '' };
+        if (!prev.branch && info.branch) prev.branch = info.branch;
+        if (!prev.grade && info.grade) prev.grade = info.grade;
+        extraMap.set(k, prev);
+      };
+
       (state.templates || []).forEach((t) => {
-        const n = String(t?.studentName || '').trim();
-        if (n && n !== '空き' && !seenNames.has(n)) extraNames.add(n);
+        registerCandidate(t?.studentName, { branch: String(t?.branch || '').trim(), grade: String(t?.grade || '').trim() });
       });
       (state.schedules || []).forEach((r) => {
-        const n = String(r?.studentName || '').trim();
-        if (n && n !== '空き' && !seenNames.has(n)) extraNames.add(n);
+        registerCandidate(r?.studentName, { branch: String(r?.branch || '').trim(), grade: String(r?.grade || '').trim() });
       });
       (state.accounts || []).forEach((acc) => {
         if (acc?.role === 'student' && (acc?.status === '有効' || !acc?.status)) {
-          const n = String(acc?.linkedStudentName || acc?.name || '').trim();
-          if (n && n !== '空き' && !seenNames.has(n)) {
-            seenNames.add(n);
-            extraNames.add(n);
-          }
+          registerCandidate(acc?.linkedStudentName || acc?.kanjiName || acc?.name, {
+            branch: String(acc?.branch || '').trim(),
+          });
         }
       });
+
       let seq = base.length + 1;
-      extraNames.forEach((n) => {
-        const matchedAcc = (state.accounts || []).find(
-          (acc) => acc?.role === 'student' && String(acc?.linkedStudentName || acc?.name || '').trim() === n
-        );
+      extraMap.forEach((info, k) => {
+        const safeSlug = k.replace(/[^a-z0-9_-]/g, '') || `idx_${seq++}`;
         base.push({
-          studentId: `stu_auto_${seq++}`,
+          studentId: `stu_tpl_${safeSlug}_${seq++}`,
           status: '在籍中',
-          name: n,
-          grade: '',
-          branch: matchedAcc?.branch || '',
+          name: info.name,
+          grade: info.grade || '',
+          branch: info.branch || '',
           defaultMonthlyQuota: 4,
           overridesByMonth: {},
         });
@@ -1861,25 +1887,66 @@ function escapeHtml(v) {
       const total = list.reduce((s, x) => s + (Number(x.unpaidAmount) || 0), 0);
       document.getElementById('unpaidSummary').textContent =
         `未入金件数: ${list.length}件 / 未入金合計: ¥${total.toLocaleString()}`;
-      document.getElementById('unpaidTableBody').innerHTML = list.map((u) => {
-        const linkedParents = findLinkedParentsForStudent(u.studentName);
-        const parentLabel = linkedParents.length
-          ? linkedParents.map((p) => `${p.name} (${p.loginId || p.id})`).join(' / ')
-          : '未紐づけ';
-        return `
-          <tr>
-            <td>${u.yearMonth}</td>
-            <td>${u.branch}</td>
-            <td>${u.studentName}</td>
-            <td>${parentLabel}</td>
-            <td>¥${Number(u.billedAmount).toLocaleString()}</td>
-            <td>¥${Number(u.paidAmount).toLocaleString()}</td>
-            <td style="color:#c53030;font-weight:700;">¥${Number(u.unpaidAmount).toLocaleString()}</td>
-            <td>${u.paymentStatus}</td>
-            <td>${u.csvStatus || ''}</td>
-          </tr>
-        `;
-      }).join('');
+      const tbody = document.getElementById('unpaidTableBody');
+      tbody.innerHTML = list.length
+        ? list.map((u, idx) => {
+            const linkedParents = findLinkedParentsForStudent(u.studentName);
+            const parentLabel = linkedParents.length
+              ? linkedParents.map((p) => `${p.name} (${p.loginId || p.id})`).join(' / ')
+              : '未紐づけ';
+            const uid = String(u.id || u.billingId || '').trim();
+            return `
+              <tr>
+                <td>${escapeHtml(u.yearMonth || '')}</td>
+                <td>${escapeHtml(u.branch || '')}</td>
+                <td>${escapeHtml(u.studentName || '')}</td>
+                <td>${escapeHtml(parentLabel)}</td>
+                <td>¥${Number(u.billedAmount || 0).toLocaleString()}</td>
+                <td>¥${Number(u.paidAmount || 0).toLocaleString()}</td>
+                <td style="color:#c53030;font-weight:700;">¥${Number(u.unpaidAmount || 0).toLocaleString()}</td>
+                <td>${escapeHtml(u.paymentStatus || '')}</td>
+                <td>${escapeHtml(u.csvStatus || '')}</td>
+                <td><button class="danger" data-del-unpaid-idx="${idx}" data-del-unpaid-id="${escapeHtml(uid)}">削除</button></td>
+              </tr>
+            `;
+          }).join('')
+        : '<tr><td colspan="10">現在、未入金データはありません</td></tr>';
+
+      tbody.querySelectorAll('[data-del-unpaid-idx]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const idx = Number(btn.dataset.delUnpaidIdx);
+          const target = list[idx];
+          if (!target) return;
+          const unpaidId = String(target.id || target.billingId || btn.dataset.delUnpaidId || '').trim();
+          if (!confirm(`「${target.studentName}（${target.yearMonth}・¥${Number(target.unpaidAmount || 0).toLocaleString()}）」を未入金リストから削除しますか？`)) {
+            return;
+          }
+          if (unpaidId) {
+            const res = await apiFetch('/api/schedules', {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'DELETE_UNPAID_ENTRY',
+                payload: {
+                  unpaidId,
+                  billingId: target.billingId || '',
+                  studentName: target.studentName || '',
+                  yearMonth: target.yearMonth || '',
+                  branch: target.branch || '',
+                },
+              }),
+            });
+            if (!res.ok) {
+              alert(res.error || '未入金リストの削除に失敗しました');
+              return;
+            }
+          }
+          state.unpaidList = (state.unpaidList || []).filter((item, i) =>
+            unpaidId ? String(item.id || item.billingId || '').trim() !== unpaidId : i !== idx
+          );
+          renderUnpaidTable(state.unpaidList);
+          syncDeleteAccountFormOptions();
+        });
+      });
     }
 
     // Event bindings
@@ -3277,7 +3344,10 @@ function escapeHtml(v) {
                 <td>${u.subject || ''}</td>
                 <td>${(u.deadlineAt || '').slice(0, 16).replace('T', ' ')}</td>
                 <td style="color:#c53030; font-weight:700;">+${u.overdueHours}時間</td>
-                <td><button class="primary" data-hq-fill-unsub="${idx}">報告書を作成</button></td>
+                <td style="white-space:nowrap;">
+                  <button class="primary" data-hq-fill-unsub="${idx}">報告書を作成</button>
+                  <button class="danger" data-hq-del-unsub="${idx}" style="margin-left:4px;">削除</button>
+                </td>
               </tr>
             `).join('')
           : '<tr><td colspan="10">24時間超過の未提出データはありません</td></tr>';
@@ -3286,6 +3356,31 @@ function escapeHtml(v) {
           btn.addEventListener('click', async () => {
             const item = unsub[Number(btn.dataset.hqFillUnsub)];
             if (item) await fillReportFormFromUnsubmitted('hq', item);
+          });
+        });
+
+        unsubBody.querySelectorAll('[data-hq-del-unsub]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const item = unsub[Number(btn.dataset.hqDelUnsub)];
+            if (!item) return;
+            if (!confirm(`${item.date} ${item.timeSlot}「${item.studentName}（担当: ${item.teacherName}）」を指導報告書未提出リストから削除（除外）しますか？`)) {
+              return;
+            }
+            const res = await apiFetch('/api/schedules', {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'DISMISS_UNSUBMITTED_REPORT',
+                payload: { item },
+              }),
+            });
+            if (!res.ok) {
+              alert(res.error || '未提出リストの削除に失敗しました');
+              return;
+            }
+            state.unsubmittedReports = (state.unsubmittedReports || []).filter(
+              (x) => !(x.scheduleId === item.scheduleId && x.date === item.date && x.timeSlot === item.timeSlot && x.studentName === item.studentName)
+            );
+            renderReportsWorkspace();
           });
         });
       }

@@ -38,13 +38,20 @@ function getLessonEndDateTime(dateStr, timeSlotStr) {
   return new Date(`${dateStr}T${endHour}:${endMin}:00+09:00`);
 }
 
-function buildUnsubmittedReports(schedules, reports, now = new Date()) {
+function buildUnsubmittedReports(schedules, reports, now = new Date(), dismissedList = []) {
   const submittedKeySet = new Set(
     (reports || []).map((r) => `${r.scheduleId || ''}::${String(r.studentName || '').trim()}`)
   );
   const submittedDateSlotStuSet = new Set(
     (reports || []).map((r) => `${r.date || ''}::${r.timeSlot || ''}::${String(r.studentName || '').trim()}`)
   );
+  const dismissedKeySet = new Set();
+  for (const d of dismissedList || []) {
+    const stu = String(d.studentName || '').trim();
+    if (d.scheduleId && stu) dismissedKeySet.add(`${d.scheduleId}::${stu}`);
+    if (d.date && d.timeSlot && stu) dismissedKeySet.add(`${d.date}::${d.timeSlot}::${stu}`);
+    if (d.dismissKey) dismissedKeySet.add(String(d.dismissKey));
+  }
   const unsubmitted = [];
 
   for (const s of schedules || []) {
@@ -52,7 +59,12 @@ function buildUnsubmittedReports(schedules, reports, now = new Date()) {
     const stuTrim = String(s.studentName).trim();
     const key1 = `${s.scheduleId}::${stuTrim}`;
     const key2 = `${s.date || ''}::${s.timeSlot || ''}::${stuTrim}`;
-    if (submittedKeySet.has(key1) || submittedDateSlotStuSet.has(key2)) continue;
+    if (
+      submittedKeySet.has(key1) ||
+      submittedDateSlotStuSet.has(key2) ||
+      dismissedKeySet.has(key1) ||
+      dismissedKeySet.has(key2)
+    ) continue;
 
     const endDt = getLessonEndDateTime(s.date, s.timeSlot);
     if (Number.isNaN(endDt.getTime())) continue;
@@ -78,35 +90,35 @@ function buildUnsubmittedReports(schedules, reports, now = new Date()) {
   return unsubmitted.sort((a, b) => a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot));
 }
 
-function isAllBranchReception(user) {
-  if (!user || user.role !== 'reception') return false;
-  if (user.allBranchesAccess === true) return true;
-  const br = String(user.branch || '').trim();
-  return br === '全支部' || br === '本部';
+ function isAllBranchReception(user) {
+   if (!user || user.role !== 'reception') return false;
+ if (user.allBranchesAccess === true) return true;
+   const br = String(user.branch || '').trim();
+ return br === '全支部' || br === '本部';
 }
 
 function getStudentCandidateIds(user) {
-  const ids = new Set();
-  if (!user) return ids;
-  for (const v of [user.studentId, user.linkedStudentId]) {
-    if (v) ids.add(String(v).trim());
-  }
-  if (Array.isArray(user.linkedStudentIds)) {
-    for (const v of user.linkedStudentIds) {
-      if (v) ids.add(String(v).trim());
-    }
-  }
-  return ids;
+ const ids = new Set();
+ if (!user) return ids;
+ for (const v of [user.studentId, user.linkedStudentId]) {
+   if (v) ids.add(String(v).trim());
+ }
+ if (Array.isArray(user.linkedStudentIds)) {
+   for (const v of user.linkedStudentIds) {
+     if (v) ids.add(String(v).trim());
+   }
+ }
+ return ids;
 }
 
 function getTeacherCandidateIds(user) {
-  const ids = new Set();
-  if (!user) return ids;
-  for (const v of [user.teacherId, user.linkedTeacherId]) {
-    if (v) ids.add(String(v).trim());
-  }
-  return ids;
-}
+ const ids = new Set();
+ if (!user) return ids;
+ for (const v of [user.teacherId, user.linkedTeacherId]) {
+   if (v) ids.add(String(v).trim());
+ }
+ return ids;
+ }
 
 function isBranchScoped(user, recordBranch) {
   if (!user) return false;
@@ -133,11 +145,11 @@ function isAssignedTeacher(user, lesson) {
   if (user.role !== 'teacher') return false;
   if (!isBranchScoped(user, lesson.branch)) return false;
 
-  const candidateIds = getTeacherCandidateIds(user);
-  const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
-  if (candidateIds.size > 0 && lessonTeacherId) {
-    return candidateIds.has(lessonTeacherId);
-  }
+ const candidateIds = getTeacherCandidateIds(user);
+ const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
+ if (candidateIds.size > 0 && lessonTeacherId) {
+   return candidateIds.has(lessonTeacherId);
+   }
 
   const candidateNames = [user.linkedTeacherName, user.kanjiName, user.name]
     .map((v) => String(v || '').trim())
@@ -190,12 +202,18 @@ export default async function handler(req, res) {
 
       let students = await listDocs('student_quotas');
       if (students.length === 0) {
-        students = loadJsonSeed('public/private_data/data/students-master.json');
+        students = loadJsonSeed('private_data/students-master.json');
+        if (students.length === 0) {
+          students = loadJsonSeed('public/private_data/data/students-master.json');
+        }
       }
 
       let teachers = await listDocs('teachers_master');
       if (teachers.length === 0) {
-        teachers = loadJsonSeed('public/datprivate_data/a/teachers-master.json');
+        teachers = loadJsonSeed('private_data/teachers-master.json');
+        if (teachers.length === 0) {
+          teachers = loadJsonSeed('public/datprivate_data/a/teachers-master.json');
+        }
       }
 
       const savedSchedules = await listDocs('lesson_schedules', { yearMonth });
@@ -213,7 +231,8 @@ export default async function handler(req, res) {
       const absences = await listDocs('absence_requests');
       const unpaidList = await listDocs('unpaid_list');
       const reports = await listDocs('lesson_reports');
-      const allUnsubmitted = buildUnsubmittedReports(schedulesForUnsubCheck, reports, now);
+      const dismissedUnsubmitted = await listDocs('dismissed_unsubmitted_reports');
+      const allUnsubmitted = buildUnsubmittedReports(schedulesForUnsubCheck, reports, now, dismissedUnsubmitted);
 
       // Role-based data filtering (server-side enforcement)
       let scopedTemplates = templates;
@@ -828,6 +847,7 @@ export default async function handler(req, res) {
           for (const rec of recipients) {
             const toId = String(rec.lineUserId || '').trim();
             const logId = `line_rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const status = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
 
             let deliveryStatus = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
             let httpStatus = null;
@@ -863,6 +883,7 @@ export default async function handler(req, res) {
               name: rec.name,
               role: rec.role,
               status: deliveryStatus,
+              status,
             });
           }
         }
@@ -967,6 +988,7 @@ export default async function handler(req, res) {
           return sendJson(res, 403, { ok: false, error: '他支部の振替確定権限がありません' });
         }
 
+        // Prevent duplicate rescheduling of the same absence request atomically
         const nowIso = new Date().toISOString();
         const txResult = await runFirestoreTransaction(async (tx, db) => {
           if (tx && db) {
@@ -1090,6 +1112,7 @@ export default async function handler(req, res) {
         for (const rec of recipients) {
           const toId = String(rec.lineUserId || '').trim();
           const logId = `line_res_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const status = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resDeliveryStatus = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resHttpStatus = null;
           let resBody = '';
@@ -1130,6 +1153,83 @@ export default async function handler(req, res) {
         });
 
         return sendJson(res, 200, { ok: true, lineDeliveries });
+      }
+
+      if (action === 'DISMISS_UNSUBMITTED_REPORT') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '未提出リストの削除権限がありません' });
+        }
+        const { item } = payload || {};
+        const studentName = String(item?.studentName || '').trim();
+        const scheduleId = String(item?.scheduleId || '').trim();
+        const date = String(item?.date || '').trim();
+        const timeSlot = String(item?.timeSlot || '').trim();
+        const branch = String(item?.branch || '').trim();
+        if (!studentName || (!scheduleId && (!date || !timeSlot))) {
+          return sendJson(res, 400, { ok: false, error: '削除対象の授業情報（生徒氏名・授業IDまたは日時）が不足しています' });
+        }
+        if (user.role === 'reception' && !isAllBranchReception(user)) {
+          if (!branch || !isBranchScoped(user, branch)) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外の未提出リストは削除できません' });
+          }
+        }
+        const rawKey = scheduleId ? `${scheduleId}::${studentName}` : `${date}::${timeSlot}::${studentName}`;
+        const docId = `dismiss_${Buffer.from(rawKey).toString('base64url').slice(0, 80)}`;
+        const saved = await saveDoc('dismissed_unsubmitted_reports', docId, {
+          dismissId: docId,
+          dismissKey: rawKey,
+          scheduleId,
+          date,
+          timeSlot,
+          branch,
+          teacherName: String(item?.teacherName || '').trim(),
+          studentName,
+          subject: String(item?.subject || '').trim(),
+          dismissedBy: user.id,
+          dismissedRole: user.role,
+          dismissedAt: new Date().toISOString(),
+        });
+        await writeAuditLog({
+          action: 'DISMISS_UNSUBMITTED_REPORT',
+          actorId: user.id,
+          role: user.role,
+          dismissId: docId,
+          scheduleId,
+          studentName,
+          branch,
+          ip: getClientIp(req),
+        });
+        return sendJson(res, 200, { ok: true, dismissed: saved });
+      }
+
+      if (action === 'DELETE_UNPAID_ENTRY') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '未入金リストの削除権限がありません' });
+        }
+        const { unpaidId, billingId, studentName = '', yearMonth = '', branch = '' } = payload || {};
+        const targetId = String(unpaidId || billingId || '').trim();
+        if (!targetId) {
+          return sendJson(res, 400, { ok: false, error: '削除対象の未入金IDが必要です' });
+        }
+        const existingUnpaid = await getDocById('unpaid_list', targetId);
+        const targetBranch = String(existingUnpaid?.branch || branch || '').trim();
+        if (user.role === 'reception' && !isAllBranchReception(user)) {
+          if (!targetBranch || !isBranchScoped(user, targetBranch)) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外の未入金データは削除できません' });
+          }
+        }
+        await deleteDocById('unpaid_list', targetId);
+        await writeAuditLog({
+          action: 'DELETE_UNPAID_ENTRY',
+          actorId: user.id,
+          role: user.role,
+          unpaidId: targetId,
+          studentName: String(existingUnpaid?.studentName || studentName || '').trim(),
+          yearMonth: String(existingUnpaid?.yearMonth || yearMonth || '').trim(),
+          branch: targetBranch,
+          ip: getClientIp(req),
+        });
+        return sendJson(res, 200, { ok: true, deletedId: targetId });
       }
 
       return sendJson(res, 400, { ok: false, error: '未対応のactionです' });

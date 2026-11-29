@@ -31,6 +31,7 @@ function sanitizeAccountForClient(acc, viewerRole) {
       name: safe.name || safe.loginId || safe.id,
     };
   }
+  // Reception sees operational roster without sensitive raw lineUserId/credentials
   const { lineUserId: _l, ...receptionSafe } = safe;
   return {
     ...receptionSafe,
@@ -129,6 +130,7 @@ export default async function handler(req, res) {
     }
   }
 
+  // Allow password change even when mustChangePassword=true
   if (req.method === 'POST' && req.body?.action === 'CHANGE_PASSWORD') {
     const authPw = await requireAuth(req, [], { allowPasswordChangeOnly: true });
     if (!authPw.ok) {
@@ -204,6 +206,7 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
+      // Strictly restrict account directory access to HQ and Reception
       if (!['hq', 'reception'].includes(auth.user.role)) {
         await writeAuditLog({
           action: 'UNAUTHORIZED_ACCOUNTS_GET',
@@ -249,13 +252,13 @@ export default async function handler(req, res) {
         const password = String(acc.password || '').trim();
         const lineUserId = String(acc.lineUserId || '').trim();
         const lineFriendRegistered = acc.lineFriendRegistered !== undefined ? Boolean(acc.lineFriendRegistered) : true;
-        const linkedStudentId = String(acc.linkedStudentId || '').trim();
-        const linkedStudentIds = Array.isArray(acc.linkedStudentIds)
-          ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
-          : linkedStudentId
-            ? [linkedStudentId]
-            : [];
-        const linkedTeacherId = String(acc.linkedTeacherId || '').trim();
+       const linkedStudentId = String(acc.linkedStudentId || '').trim();
+      const linkedStudentIds = Array.isArray(acc.linkedStudentIds)
+         ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
+         : linkedStudentId
+           ? [linkedStudentId]
+           : [];
+      const linkedTeacherId = String(acc.linkedTeacherId || '').trim(); 
         const linkedStudentName = String(acc.linkedStudentName || '').trim();
         const linkedTeacherName = String(acc.linkedTeacherName || '').trim();
 
@@ -272,12 +275,12 @@ export default async function handler(req, res) {
           return sendJson(res, 403, { ok: false, error: '最上役職「本部（hq）」のアカウント作成は本部権限のみ可能です' });
         }
         if (auth.user.role === 'reception') {
-          const recBr = String(auth.user.branch || '').trim();
-          const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
-          if (!hasAllBr && (!recBr || !branch || branch !== recBr)) {
-            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
-          }
-        }
+         const recBr = String(auth.user.branch || '').trim();
+         const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
+         if (!hasAllBr && (!recBr || !branch || branch !== recBr)) {
+           return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
+         }
+         }
 
         const effectivePassword =
           password ||
@@ -307,9 +310,6 @@ export default async function handler(req, res) {
           lineUserId,
           lineFriendRegistered,
           lineNotificationMode: 'line_friend',
-          linkedStudentId: linkedStudentId || linkedStudentIds[0] || '',
-          linkedStudentIds,
-          linkedTeacherId,
           linkedStudentName,
           linkedTeacherName,
           passwordHash: hashPassword(effectivePassword),
@@ -358,8 +358,8 @@ export default async function handler(req, res) {
 
         if (auth.user.role === 'reception') {
           const recBranch = String(auth.user.branch || '').trim();
-          const hasAllBranchScope = Boolean(auth.user.allBranchesAccess) || recBranch === '全支部' || recBranch === '本部';
-          if (!hasAllBranchScope && (!recBranch || currentBranch !== recBranch || nextBranch !== recBranch)) {
+          const hasAllBranchScope = !recBranch || recBranch === '全支部' || recBranch === '本部';
+          if (!hasAllBranchScope && (currentBranch !== recBranch || nextBranch !== recBranch)) {
             return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント更新や支部変更はできません' });
           }
           if (acc.role && acc.role !== current.role) {
@@ -377,16 +377,6 @@ export default async function handler(req, res) {
             acc.lineFriendRegistered !== undefined
               ? Boolean(acc.lineFriendRegistered)
               : (current.lineFriendRegistered ?? true),
-          linkedStudentId:
-            acc.linkedStudentId !== undefined ? String(acc.linkedStudentId).trim() : (current.linkedStudentId || ''),
-          linkedStudentIds:
-            Array.isArray(acc.linkedStudentIds)
-              ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
-              : acc.linkedStudentId !== undefined
-                ? (String(acc.linkedStudentId || '').trim() ? [String(acc.linkedStudentId).trim()] : [])
-                : (current.linkedStudentIds || []),
-          linkedTeacherId:
-            acc.linkedTeacherId !== undefined ? String(acc.linkedTeacherId).trim() : (current.linkedTeacherId || ''),
           linkedStudentName:
             acc.linkedStudentName !== undefined ? String(acc.linkedStudentName).trim() : (current.linkedStudentName || ''),
           linkedTeacherName:
@@ -407,19 +397,8 @@ export default async function handler(req, res) {
         }
 
         const saved = await saveDoc('accounts', targetId, patch);
-        const privilegeOrScopeChanged =
-          patch.status === '無効' ||
-          Boolean(patch.passwordHash) ||
-          patch.role !== current.role ||
-          String(patch.branch || '') !== String(current.branch || '') ||
-          String(patch.linkedStudentId || '') !== String(current.linkedStudentId || '') ||
-          JSON.stringify(patch.linkedStudentIds || []) !== JSON.stringify(current.linkedStudentIds || []) ||
-          String(patch.linkedTeacherId || '') !== String(current.linkedTeacherId || '') ||
-          String(patch.linkedStudentName || '') !== String(current.linkedStudentName || '') ||
-          String(patch.linkedTeacherName || '') !== String(current.linkedTeacherName || '');
-
-        if (privilegeOrScopeChanged) {
-          await revokeUserSessions(targetId, 'account_updated');
+        if (patch.status === '無効' || patch.passwordHash) {
+          await revokeUserSessions(targetId, patch.status === '無効' ? 'account_disabled' : 'password_reset');
         }
         await writeAuditLog({
           action: 'ACCOUNT_UPDATED',
@@ -472,14 +451,6 @@ export default async function handler(req, res) {
 
         if (targetAcc?.role === 'hq' && auth.user.role !== 'hq') {
           return sendJson(res, 403, { ok: false, error: '本部アカウントの削除は本部権限のみ可能です' });
-        }
-        if (auth.user.role === 'reception') {
-          const recBr = String(auth.user.branch || '').trim();
-          const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
-          const targetBr = String(targetAcc?.branch || '').trim();
-          if (!hasAllBr && (!recBr || !targetBr || targetBr !== recBr)) {
-            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント削除権限がありません' });
-          }
         }
 
         const docIdsToDelete = new Set([targetId]);
