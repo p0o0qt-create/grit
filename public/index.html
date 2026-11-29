@@ -675,7 +675,10 @@
         <div class="card" style="background:#fff5f5; border:1px solid #feb2b2; margin-bottom:14px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
             <h3 style="margin:0; font-size:1rem; color:#c53030;">24時間超過・指導報告書 未提出リスト（自動更新）</h3>
-            <span id="hqUnsubmittedSummary" style="font-weight:700; color:#c53030; font-size:0.88rem;"></span>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <span id="hqUnsubmittedSummary" style="font-weight:700; color:#c53030; font-size:0.88rem;"></span>
+              <button class="danger" id="hqBulkDeleteUnsubBtn">一括削除</button>
+            </div>
           </div>
           <div class="table-wrap" style="max-height:240px;">
             <table>
@@ -1549,6 +1552,7 @@ function escapeHtml(v) {
             <td style="white-space:nowrap;">
               <input type="number" min="0" max="60" value="${effective}" data-row-quota="${s.studentId}" style="width:68px;" />
               <button class="secondary" data-save-row-quota="${s.studentId}">保存</button>
+              <button class="danger" data-del-row-quota="${s.studentId}" style="margin-left:4px;">削除</button>
             </td>
           </tr>
         `;
@@ -1585,6 +1589,41 @@ function escapeHtml(v) {
           } else {
             alert(res.error || 'コマ数保存に失敗しました');
           }
+        });
+      });
+
+      tbody.querySelectorAll('[data-del-row-quota]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const sid = btn.dataset.delRowQuota;
+          const allList = getQuotaStudentsList();
+          const target = allList.find((x) => x.studentId === sid);
+          if (!target) return;
+          if (!confirm(`月間コマ数設定リストから「${target.name}（${target.branch || '支部未定'}）」を削除しますか？`)) {
+            return;
+          }
+          const res = await apiFetch('/api/schedules', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'DELETE_STUDENT_QUOTA',
+              payload: {
+                studentId: target.studentId,
+                studentName: target.name,
+                branch: target.branch || '',
+              },
+            }),
+          });
+          if (!res.ok) {
+            alert(res.error || '月間コマ数設定の削除に失敗しました');
+            return;
+          }
+          const normTarget = normalizeQuotaStudentKey(target.name);
+          state.students = (state.students || []).filter(
+            (x) => x.studentId !== sid && normalizeQuotaStudentKey(x.name) !== normTarget
+          );
+          state.templates = (state.templates || []).filter(
+            (t) => normalizeQuotaStudentKey(t.studentName) !== normTarget
+          );
+          renderQuotaTable();
         });
       });
     }
@@ -3383,6 +3422,35 @@ function escapeHtml(v) {
             renderReportsWorkspace();
           });
         });
+
+        const bulkDelBtn = document.getElementById('hqBulkDeleteUnsubBtn');
+        if (bulkDelBtn) {
+          bulkDelBtn.disabled = unsub.length === 0;
+          bulkDelBtn.onclick = async () => {
+            if (!unsub.length) return;
+            if (!confirm(`現在表示中の未提出指導報告書 ${unsub.length}件 を一括削除（除外）しますか？`)) {
+              return;
+            }
+            const res = await apiFetch('/api/schedules', {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'BULK_DISMISS_UNSUBMITTED_REPORTS',
+                payload: { items: unsub },
+              }),
+            });
+            if (!res.ok) {
+              alert(res.error || '未提出リストの一括削除に失敗しました');
+              return;
+            }
+            const removeSet = new Set(
+              unsub.map((x) => `${x.scheduleId || ''}::${x.date || ''}::${x.timeSlot || ''}::${x.studentName || ''}`)
+            );
+            state.unsubmittedReports = (state.unsubmittedReports || []).filter(
+              (x) => !removeSet.has(`${x.scheduleId || ''}::${x.date || ''}::${x.timeSlot || ''}::${x.studentName || ''}`)
+            );
+            renderReportsWorkspace();
+          };
+        }
       }
 
       // Render HQ Handover History & Transfer Table

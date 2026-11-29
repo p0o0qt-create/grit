@@ -1232,6 +1232,102 @@ export default async function handler(req, res) {
         return sendJson(res, 200, { ok: true, deletedId: targetId });
       }
 
+      if (action === 'BULK_DISMISS_UNSUBMITTED_REPORTS') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '未提出リストの一括削除権限がありません' });
+        }
+        const { items = [] } = payload || {};
+        if (!Array.isArray(items) || items.length === 0) {
+          return sendJson(res, 400, { ok: false, error: '一括削除対象の未提出データがありません' });
+        }
+        if (user.role === 'reception' && !isAllBranchReception(user)) {
+          const unauthorized = items.some((it) => !it?.branch || !isBranchScoped(user, it.branch));
+          if (unauthorized) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外の未提出リストは一括削除できません' });
+          }
+        }
+        const nowIso = new Date().toISOString();
+        const docsToSave = [];
+        for (const item of items) {
+          const studentName = String(item?.studentName || '').trim();
+          const scheduleId = String(item?.scheduleId || '').trim();
+          const date = String(item?.date || '').trim();
+          const timeSlot = String(item?.timeSlot || '').trim();
+          const branch = String(item?.branch || '').trim();
+          if (!studentName || (!scheduleId && (!date || !timeSlot))) continue;
+          const rawKey = scheduleId ? `${scheduleId}::${studentName}` : `${date}::${timeSlot}::${studentName}`;
+          const docId = `dismiss_${Buffer.from(rawKey).toString('base64url').slice(0, 80)}`;
+          docsToSave.push({
+            dismissId: docId,
+            dismissKey: rawKey,
+            scheduleId,
+            date,
+            timeSlot,
+            branch,
+            teacherName: String(item?.teacherName || '').trim(),
+            studentName,
+            subject: String(item?.subject || '').trim(),
+            dismissedBy: user.id,
+            dismissedRole: user.role,
+            dismissedAt: nowIso,
+          });
+        }
+        if (docsToSave.length > 0) {
+          await batchSaveDocs('dismissed_unsubmitted_reports', docsToSave, 'dismissId');
+        }
+        await writeAuditLog({
+          action: 'BULK_DISMISS_UNSUBMITTED_REPORTS',
+          actorId: user.id,
+          role: user.role,
+          count: docsToSave.length,
+          ip: getClientIp(req),
+        });
+        return sendJson(res, 200, { ok: true, count: docsToSave.length });
+      }
+
+      if (action === 'DELETE_STUDENT_QUOTA') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '月間コマ数設定の削除権限がありません' });
+        }
+        const { studentId, studentName = '', branch = '' } = payload || {};
+        const targetId = String(studentId || '').trim();
+        const cleanName = String(studentName || '').trim();
+        if (!targetId && !cleanName) {
+          return sendJson(res, 400, { ok: false, error: '削除対象の生徒IDまたは生徒氏名が必要です' });
+        }
+        const existingStu = targetId ? await getDocById('student_quotas', targetId) : null;
+        const targetBranch = String(existingStu?.branch || branch || '').trim();
+        if (user.role === 'reception' && !isAllBranchReception(user)) {
+          if (targetBranch && !isBranchScoped(user, targetBranch)) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外の生徒コマ数は削除できません' });
+          }
+        }
+        if (existingStu && targetId) {
+          await deleteDocById('student_quotas', targetId);
+        }
+        const dismissKey = `quota_hidden::${cleanName || targetId}`;
+        const dismissDocId = `qdel_${Buffer.from(dismissKey).toString('base64url').slice(0, 80)}`;
+        await saveDoc('deleted_quota_students', dismissDocId, {
+          dismissId: dismissDocId,
+          studentId: targetId,
+          studentName: cleanName || String(existingStu?.name || '').trim(),
+          branch: targetBranch,
+          deletedBy: user.id,
+          deletedRole: user.role,
+          deletedAt: new Date().toISOString(),
+        });
+        await writeAuditLog({
+          action: 'DELETE_STUDENT_QUOTA',
+          actorId: user.id,
+          role: user.role,
+          studentId: targetId,
+          studentName: cleanName || String(existingStu?.name || '').trim(),
+          branch: targetBranch,
+          ip: getClientIp(req),
+        });
+        return sendJson(res, 200, { ok: true, deletedId: targetId || dismissDocId });
+      }
+
       return sendJson(res, 400, { ok: false, error: '未対応のactionです' });
     }
 
