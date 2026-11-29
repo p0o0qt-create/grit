@@ -1,17 +1,47 @@
+import crypto from 'node:crypto';
 import {
   getDocById,
   listDocs,
   saveDoc,
   deleteDocById,
   hashPassword,
+  validatePasswordStrength,
+  signSessionToken,
   requireAuth,
+  revokeUserSessions,
   isFirestoreEnabled,
   sendJson,
+  writeAuditLog,
+  getClientIp,
+  namesMatch,
 } from './_utils.js';
 
 const VALID_ROLES = ['hq', 'reception', 'teacher', 'student', 'parent'];
-
 const SELF_REGISTER_ROLES = ['teacher', 'student', 'parent'];
+
+function sanitizeAccountForClient(acc, viewerRole) {
+  const { password: _p, passwordHash: _ph, ...safe } = acc;
+  if (viewerRole === 'hq') {
+    return {
+      ...safe,
+      id: safe.id || safe.loginId,
+      loginId: safe.loginId || safe.id,
+      role: safe.role || 'student',
+      branch: safe.branch || '',
+      name: safe.name || safe.loginId || safe.id,
+    };
+  }
+  // Reception sees operational roster without sensitive raw lineUserId/credentials
+  const { lineUserId: _l, ...receptionSafe } = safe;
+  return {
+    ...receptionSafe,
+    id: receptionSafe.id || receptionSafe.loginId,
+    loginId: receptionSafe.loginId || receptionSafe.id,
+    role: receptionSafe.role || 'student',
+    branch: receptionSafe.branch || '',
+    name: receptionSafe.name || receptionSafe.loginId || receptionSafe.id,
+  };
+}
 
 export default async function handler(req, res) {
   if (req.method === 'POST' && req.body?.action === 'SELF_REGISTER') {
@@ -41,6 +71,10 @@ export default async function handler(req, res) {
       if (!name && !kanjiName) {
         return sendJson(res, 400, { ok: false, error: '氏名（または漢字氏名）を入力してください' });
       }
+      const pwCheck = validatePasswordStrength(password);
+      if (!pwCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: pwCheck.error });
+      }
       if (!lineFriendRegistered) {
         return sendJson(res, 400, { ok: false, error: 'LINE公式アカウントの友だち登録による通知設定を確認してください' });
       }
@@ -50,9 +84,10 @@ export default async function handler(req, res) {
         return sendJson(res, 409, { ok: false, error: `ログインID「${loginId}」は既に登録または申請中です` });
       }
 
-      const combinedName = kanjiName && name && !name.includes(kanjiName)
-        ? `${name}（${kanjiName}）`
-        : (kanjiName || name);
+      const combinedName =
+        kanjiName && name && !name.includes(kanjiName)
+          ? `${name}（${kanjiName}）`
+          : kanjiName || name;
 
       const pendingDoc = {
         id: loginId,
@@ -66,8 +101,8 @@ export default async function handler(req, res) {
         lineNotificationMode: 'line_friend',
         linkedStudentName,
         linkedTeacherName,
-        passwordHash: hashPassword(password || 'grit2026'),
-        mustChangePassword: true,
+        passwordHash: hashPassword(password),
+        mustChangePassword: false,
         status: '承認待ち',
         selfRegisteredAt: new Date().toISOString(),
         approvedBy: null,
@@ -75,6 +110,14 @@ export default async function handler(req, res) {
       };
 
       const saved = await saveDoc('accounts', loginId, pendingDoc);
+      await writeAuditLog({
+        action: 'SELF_REGISTER_SUBMITTED',
+        targetAccountId: loginId,
+        role,
+        branch,
+        ip: getClientIp(req),
+      });
+
       const { password: _p, passwordHash: _ph, ...safeAccount } = saved;
       return sendJson(res, 200, {
         ok: true,
@@ -87,89 +130,103 @@ export default async function handler(req, res) {
     }
   }
 
-  if (req.method === 'POST' && req.body?.action === 'SELF_REGISTER') {
+  // Allow password change even when mustChangePassword=true
+  if (req.method === 'POST' && req.body?.action === 'CHANGE_PASSWORD') {
+    const authPw = await requireAuth(req, [], { allowPasswordChangeOnly: true });
+    if (!authPw.ok) {
+      return sendJson(res, authPw.status, { ok: false, error: authPw.error });
+    }
     try {
-      const reg = req.body?.payload?.account || req.body || {};
-      const role = String(reg.role || '').trim();
-      const loginId = String(reg.loginId || '').trim();
-      const name = String(reg.name || '').trim();
-      const branch = String(reg.branch || '').trim();
-      const lineUserId = String(reg.lineUserId || '').trim();
-      const linkedStudentName = String(reg.linkedStudentName || '').trim();
-      const linkedTeacherName = String(reg.linkedTeacherName || '').trim();
-      const password = String(reg.password || '').trim();
-      const agreed = Boolean(reg.agreed);
-
-      if (!agreed) {
-        return sendJson(res, 400, { ok: false, error: '必要事項および注意喚起への同意にチェックを入れてください' });
+      const { currentPassword, newPassword } = req.body?.payload || req.body || {};
+      const pwCheck = validatePasswordStrength(newPassword);
+      if (!pwCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: pwCheck.error });
       }
-      if (!SELF_REGISTER_ROLES.includes(role)) {
-        return sendJson(res, 400, { ok: false, error: '新規申請可能な役職は 講師・生徒・保護者 です' });
+      if (!currentPassword) {
+        return sendJson(res, 400, { ok: false, error: '現在のパスワードを入力してください' });
       }
-      if (!loginId) {
-        return sendJson(res, 400, { ok: false, error: '希望するログインIDを入力してください' });
-      }
-      if (!name) {
-        return sendJson(res, 400, { ok: false, error: '氏名を入力してください' });
-      }
-      if (!lineUserId) {
-        return sendJson(res, 400, { ok: false, error: '通知受信用のLINE ID（LINE User ID）を入力してください' });
+      if (String(currentPassword) === String(newPassword)) {
+        return sendJson(res, 400, { ok: false, error: '現在のパスワードとは異なる新しいパスワードを設定してください' });
       }
 
-      const existing = await getDocById('accounts', loginId);
-      if (existing) {
-        return sendJson(res, 409, { ok: false, error: `ログインID「${loginId}」は既に登録または申請中です` });
+      const acc = await getDocById('accounts', authPw.user.id);
+      if (!acc) {
+        return sendJson(res, 404, { ok: false, error: 'アカウントが見つかりません' });
+      }
+      const { verifyPassword } = await import('./_utils.js');
+      if (!verifyPassword(String(currentPassword), acc.passwordHash)) {
+        return sendJson(res, 401, { ok: false, error: '現在のパスワードが正しくありません' });
       }
 
-      const pendingDoc = {
-        id: loginId,
-        loginId,
-        name,
-        role,
-        branch,
-        lineUserId,
-        linkedStudentName,
-        linkedTeacherName,
-        passwordHash: hashPassword(password || 'grit2026'),
-        mustChangePassword: true,
-        status: '承認待ち',
-        selfRegisteredAt: new Date().toISOString(),
-        approvedBy: null,
-        approvedAt: null,
-      };
+      const updated = await saveDoc('accounts', acc.id, {
+        passwordHash: hashPassword(String(newPassword)),
+        mustChangePassword: false,
+        passwordChangedAt: new Date().toISOString(),
+      });
+      await revokeUserSessions(acc.id, 'password_changed');
 
-      const saved = await saveDoc('accounts', loginId, pendingDoc);
-      const { password: _p, passwordHash: _ph, ...safeAccount } = saved;
+      await writeAuditLog({
+        action: 'PASSWORD_CHANGED',
+        actorId: authPw.user.id,
+        role: authPw.user.role,
+        ip: getClientIp(req),
+      });
+
+      const nextToken = signSessionToken({
+        id: updated.id,
+        loginId: updated.loginId || updated.id,
+        name: updated.name,
+        kanjiName: updated.kanjiName || '',
+        role: updated.role || 'student',
+        branch: updated.branch || '',
+        lineFriendRegistered: Boolean(updated.lineFriendRegistered ?? true),
+        linkedStudentName: updated.linkedStudentName || '',
+        linkedTeacherName: updated.linkedTeacherName || '',
+        mustChangePassword: false,
+      });
+
+      const { password: _p, passwordHash: _ph, ...safeAccount } = updated;
       return sendJson(res, 200, {
         ok: true,
-        account: safeAccount,
-        message: '新規登録申請を受け付けました。本部との相互確認完了後にログイン可能となります。',
+        token: nextToken,
+        mustChangePassword: false,
+        account: { ...safeAccount, mustChangePassword: false },
+        message: 'パスワードを変更しました',
       });
     } catch (err) {
-      console.error('Self-register error:', err);
-      return sendJson(res, 500, { ok: false, error: err.message || '新規登録申請でエラーが発生しました' });
+      console.error('Change password error:', err);
+      return sendJson(res, 500, { ok: false, error: err.message || 'パスワード変更に失敗しました' });
     }
   }
 
   const auth = requireAuth(req);
   if (!auth.ok) {
-    return sendJson(res, auth.status, { ok: false, error: auth.error });
+    return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
   }
 
   try {
     if (req.method === 'GET') {
+      // Strictly restrict account directory access to HQ and Reception
+      if (!['hq', 'reception'].includes(auth.user.role)) {
+        await writeAuditLog({
+          action: 'UNAUTHORIZED_ACCOUNTS_GET',
+          actorId: auth.user.id,
+          role: auth.user.role,
+          ip: getClientIp(req),
+        });
+        return sendJson(res, 403, { ok: false, error: 'アカウント一覧を取得する権限がありません' });
+      }
+
       const docs = await listDocs('accounts');
-      const safeList = docs.map((acc) => {
-        const { password: _p, passwordHash: _ph, ...safe } = acc;
-        return {
-          ...safe,
-          id: safe.id || safe.loginId,
-          loginId: safe.loginId || safe.id,
-          role: safe.role || 'hq',
-          branch: safe.branch || '',
-          name: safe.name || safe.loginId || safe.id,
-        };
-      });
+      const filteredDocs =
+        auth.user.role === 'hq'
+          ? docs
+          : docs.filter((acc) => {
+              if (!auth.user.branch || auth.user.branch === '全支部' || auth.user.branch === '本部') return true;
+              return !acc.branch || acc.branch === auth.user.branch;
+            });
+
+      const safeList = filteredDocs.map((acc) => sanitizeAccountForClient(acc, auth.user.role));
       return sendJson(res, 200, {
         ok: true,
         storage: isFirestoreEnabled() ? 'firestore' : 'memory',
@@ -178,7 +235,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const roleCheck = requireAuth(req, ['hq', 'reception']);
+      const roleCheck = await requireAuth(req, ['hq', 'reception']);
       if (!roleCheck.ok) {
         return sendJson(res, roleCheck.status, { ok: false, error: '役職アカウント管理の権限がありません' });
       }
@@ -198,8 +255,8 @@ export default async function handler(req, res) {
         const linkedStudentName = String(acc.linkedStudentName || '').trim();
         const linkedTeacherName = String(acc.linkedTeacherName || '').trim();
 
-        if (!loginId) {
-          return sendJson(res, 400, { ok: false, error: 'ログインIDを入力してください' });
+        if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(loginId)) {
+          return sendJson(res, 400, { ok: false, error: 'ログインIDは半角英数字・._- の3〜32文字で入力してください' });
         }
         if (!name && !kanjiName) {
           return sendJson(res, 400, { ok: false, error: '氏名・表示名（または漢字氏名）を入力してください' });
@@ -210,15 +267,34 @@ export default async function handler(req, res) {
         if (role === 'hq' && auth.user.role !== 'hq') {
           return sendJson(res, 403, { ok: false, error: '最上役職「本部（hq）」のアカウント作成は本部権限のみ可能です' });
         }
+        if (
+          auth.user.role === 'reception' &&
+          auth.user.branch &&
+          auth.user.branch !== '全支部' &&
+          auth.user.branch !== '本部' &&
+          branch &&
+          branch !== auth.user.branch
+        ) {
+          return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
+        }
+
+        const effectivePassword =
+          password ||
+          (acc.generateTempPassword ? crypto.randomBytes(9).toString('base64url') : '');
+        const pwCheck = validatePasswordStrength(effectivePassword);
+        if (!pwCheck.ok) {
+          return sendJson(res, 400, { ok: false, error: pwCheck.error });
+        }
 
         const existing = await getDocById('accounts', loginId);
         if (existing) {
           return sendJson(res, 409, { ok: false, error: `ログインID「${loginId}」は既に登録されています` });
         }
 
-        const combinedCreateName = kanjiName && name && !name.includes(kanjiName)
-          ? `${name}（${kanjiName}）`
-          : (kanjiName || name);
+        const combinedCreateName =
+          kanjiName && name && !name.includes(kanjiName)
+            ? `${name}（${kanjiName}）`
+            : kanjiName || name;
 
         const docData = {
           id: loginId,
@@ -232,17 +308,28 @@ export default async function handler(req, res) {
           lineNotificationMode: 'line_friend',
           linkedStudentName,
           linkedTeacherName,
-          passwordHash: hashPassword(password || 'grit2026'),
+          passwordHash: hashPassword(effectivePassword),
           mustChangePassword: acc.mustChangePassword !== false,
           status: acc.status || '有効',
           createdBy: auth.user.id,
         };
 
         const saved = await saveDoc('accounts', loginId, docData);
+        await writeAuditLog({
+          action: 'ACCOUNT_CREATED',
+          actorId: auth.user.id,
+          actorRole: auth.user.role,
+          targetAccountId: loginId,
+          targetRole: role,
+          branch,
+          ip: getClientIp(req),
+        });
+
         const { password: _p, passwordHash: _ph, ...safeAccount } = saved;
         return sendJson(res, 200, {
           ok: true,
           account: safeAccount,
+          ...(acc.generateTempPassword ? { generatedPassword: effectivePassword } : {}),
         });
       }
 
@@ -261,54 +348,68 @@ export default async function handler(req, res) {
         if ((nextRole === 'hq' || current.role === 'hq') && auth.user.role !== 'hq') {
           return sendJson(res, 403, { ok: false, error: '最上役職「本部（hq）」の付与・変更は本部権限のみ可能です' });
         }
+
+        const currentBranch = String(current.branch || '').trim();
+        const nextBranch = String(acc.branch !== undefined ? acc.branch : current.branch || '').trim();
+
+        if (auth.user.role === 'reception') {
+          const recBranch = String(auth.user.branch || '').trim();
+          const hasAllBranchScope = !recBranch || recBranch === '全支部' || recBranch === '本部';
+          if (!hasAllBranchScope && (currentBranch !== recBranch || nextBranch !== recBranch)) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント更新や支部変更はできません' });
+          }
+          if (acc.role && acc.role !== current.role) {
+            return sendJson(res, 403, { ok: false, error: '受付権限ではアカウントの役職を変更できません' });
+          }
+        }
+
         const patch = {
           name: acc.name !== undefined ? String(acc.name).trim() : current.name,
           kanjiName: acc.kanjiName !== undefined ? String(acc.kanjiName).trim() : (current.kanjiName || ''),
           role: nextRole,
           branch: acc.branch !== undefined ? String(acc.branch).trim() : current.branch,
           lineUserId: acc.lineUserId !== undefined ? String(acc.lineUserId).trim() : (current.lineUserId || ''),
-          lineFriendRegistered: acc.lineFriendRegistered !== undefined ? Boolean(acc.lineFriendRegistered) : (current.lineFriendRegistered ?? true),
-          linkedStudentName: acc.linkedStudentName !== undefined ? String(acc.linkedStudentName).trim() : (current.linkedStudentName || ''),
-          linkedTeacherName: acc.linkedTeacherName !== undefined ? String(acc.linkedTeacherName).trim() : (current.linkedTeacherName || ''),
+          lineFriendRegistered:
+            acc.lineFriendRegistered !== undefined
+              ? Boolean(acc.lineFriendRegistered)
+              : (current.lineFriendRegistered ?? true),
+          linkedStudentName:
+            acc.linkedStudentName !== undefined ? String(acc.linkedStudentName).trim() : (current.linkedStudentName || ''),
+          linkedTeacherName:
+            acc.linkedTeacherName !== undefined ? String(acc.linkedTeacherName).trim() : (current.linkedTeacherName || ''),
           status: acc.status !== undefined ? String(acc.status).trim() : (current.status || '有効'),
           ...(acc.status === '有効' && current.status === '承認待ち'
             ? { approvedBy: auth.user.id, approvedAt: new Date().toISOString() }
             : {}),
         };
+
         if (acc.password && String(acc.password).trim()) {
+          const pwCheck = validatePasswordStrength(String(acc.password).trim());
+          if (!pwCheck.ok) {
+            return sendJson(res, 400, { ok: false, error: pwCheck.error });
+          }
           patch.passwordHash = hashPassword(String(acc.password).trim());
+          patch.mustChangePassword = acc.mustChangePassword !== undefined ? Boolean(acc.mustChangePassword) : true;
         }
 
         const saved = await saveDoc('accounts', targetId, patch);
-        const savedAfterUpd = await getDocById('accounts', targetId) || { ...current, ...patch };
-        if (savedAfterUpd.role === 'student' && (savedAfterUpd.status === '有効' || !savedAfterUpd.status)) {
-          const stuDisplayName = String(savedAfterUpd.linkedStudentName || savedAfterUpd.kanjiName || savedAfterUpd.name || '').trim();
-          if (stuDisplayName) {
-            const existingQuotas = await listDocs('student_quotas');
-            const alreadyExists = existingQuotas.some(
-              (s) => String(s?.name || '').trim() === stuDisplayName
-            );
-            if (!alreadyExists) {
-              const studentId = `stu_acc_${String(savedAfterUpd.loginId || savedAfterUpd.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-              await saveDoc('student_quotas', studentId, {
-                studentId,
-                status: '在籍中',
-                name: stuDisplayName,
-                grade: '',
-                branch: savedAfterUpd.branch || '',
-                defaultMonthlyQuota: 4,
-                overridesByMonth: {},
-              });
-            }
-          }
+        if (patch.status === '無効' || patch.passwordHash) {
+          await revokeUserSessions(targetId, patch.status === '無効' ? 'account_disabled' : 'password_reset');
         }
+        await writeAuditLog({
+          action: 'ACCOUNT_UPDATED',
+          actorId: auth.user.id,
+          actorRole: auth.user.role,
+          targetAccountId: targetId,
+          status: patch.status,
+          ip: getClientIp(req),
+        });
+
         if (saved.role === 'student' && (saved.status === '有効' || !saved.status)) {
-          const stuDisplayName = String(saved.linkedStudentName || saved.name || '').trim();
+          const stuDisplayName = String(saved.linkedStudentName || saved.kanjiName || saved.name || '').trim();
           if (stuDisplayName) {
             const existingQuotas = await listDocs('student_quotas');
-            const alreadyExists = existingQuotas.some(
-              (s) => String(s?.name || '').trim() === stuDisplayName
-            );
+            const alreadyExists = existingQuotas.some((s) => namesMatch(s?.name, stuDisplayName));
             if (!alreadyExists) {
               const studentId = `stu_acc_${String(saved.loginId || saved.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
               await saveDoc('student_quotas', studentId, {
@@ -323,6 +424,7 @@ export default async function handler(req, res) {
             }
           }
         }
+
         const { password: _p, passwordHash: _ph, ...safeAccount } = saved;
         return sendJson(res, 200, { ok: true, account: safeAccount });
       }
@@ -362,28 +464,52 @@ export default async function handler(req, res) {
         }
 
         if (targetAcc && targetAcc.role === 'student') {
-          const candidateNames = new Set(
-            [targetAcc.linkedStudentName, targetAcc.kanjiName, targetAcc.name, targetAcc.loginId, targetId]
-              .map((v) => String(v || '').trim())
-              .filter(Boolean)
-          );
+          const candidateNames = [targetAcc.linkedStudentName, targetAcc.kanjiName, targetAcc.name]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean);
           const quotas = await listDocs('student_quotas');
           for (const q of quotas) {
-            const qName = String(q?.name || '').trim();
             const qId = String(q?.studentId || q?.id || '').trim();
             const expectedStuId = `stu_acc_${String(targetAcc.loginId || targetId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-            if (qId === expectedStuId || (qName && candidateNames.has(qName))) {
+            if (qId === expectedStuId || candidateNames.some((cn) => namesMatch(q?.name, cn))) {
               await deleteDocById('student_quotas', qId);
             }
           }
         }
+
+        await writeAuditLog({
+          action: 'ACCOUNT_DELETED',
+          actorId: auth.user.id,
+          actorRole: auth.user.role,
+          targetAccountId: targetId,
+          deletedIds,
+          reason,
+          ip: getClientIp(req),
+        });
+
+        const safeDeletedAccount = targetAcc
+          ? {
+              id: targetAcc.id || targetAcc.loginId || targetId,
+              loginId: targetAcc.loginId || targetAcc.id || targetId,
+              name: targetAcc.name || '',
+              kanjiName: targetAcc.kanjiName || '',
+              role: targetAcc.role || '',
+              branch: targetAcc.branch || '',
+              status: targetAcc.status || '',
+            }
+          : null;
+
+        for (const did of deletedIds) {
+          await revokeUserSessions(did, 'account_deleted');
+        }
+        await revokeUserSessions(targetId, 'account_deleted');
 
         return sendJson(res, 200, {
           ok: true,
           deletedId: targetId,
           deletedIds,
           reason,
-          deletedAccount: targetAcc || null,
+          deletedAccount: safeDeletedAccount,
         });
       }
 

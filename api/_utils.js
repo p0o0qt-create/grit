@@ -37,6 +37,14 @@ export function isFirestoreEnabled() {
   return Boolean(parseServiceAccount());
 }
 
+export function isProductionEnv() {
+  return process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+}
+
+export function allowMemoryFallbackInProd() {
+  return process.env.ALLOW_MEMORY_FALLBACK_IN_PROD === 'true';
+}
+
 function getMemoryStore(collectionName) {
   if (!globalThis.__GRIT_DB_STORE__) {
     globalThis.__GRIT_DB_STORE__ = new Map();
@@ -68,6 +76,22 @@ export function isQuotaExceededError(err) {
   return err?.code === 8 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Quota exceeded');
 }
 
+function shouldUseMemoryFallback(err = null) {
+  if (!isFirestoreEnabled()) {
+    if (isProductionEnv() && !allowMemoryFallbackInProd()) {
+      throw new Error('本番環境でFirestoreが未設定のため処理を停止しました（FIREBASE_SERVICE_ACCOUNT_JSON 等を設定してください）');
+    }
+    return true;
+  }
+  if (err && isQuotaExceededError(err)) {
+    if (isProductionEnv() && !allowMemoryFallbackInProd()) {
+      throw new Error('本番環境でFirestoreクォータ超過が発生したため処理を停止しました');
+    }
+    return true;
+  }
+  return false;
+}
+
 export async function getDocById(collectionName, docId) {
   if (!docId) return null;
   const id = String(docId);
@@ -77,17 +101,19 @@ export async function getDocById(collectionName, docId) {
       const snap = await db.collection(collectionName).doc(id).get();
       return snap.exists ? { id: snap.id, ...snap.data() } : null;
     } catch (err) {
-      if (isQuotaExceededError(err)) {
+      if (shouldUseMemoryFallback(err)) {
         return getMemoryStore(collectionName).get(id) || null;
       }
       throw err;
     }
   }
+  shouldUseMemoryFallback(null);
   return getMemoryStore(collectionName).get(id) || null;
 }
 
-export async function listDocs(collectionName, filters = {}, { cacheTtlMs = 120000 } = {}) {
+export async function listDocs(collectionName, filters = {}, { cacheTtlMs = 15000 } = {}) {
   const db = getFirestoreDb();
+  const ttl = isProductionEnv() ? Math.min(cacheTtlMs, 15000) : cacheTtlMs;
   if (db) {
     const cacheKey = `${collectionName}::${JSON.stringify(filters)}`;
     const cache = getReadCache();
@@ -104,15 +130,18 @@ export async function listDocs(collectionName, filters = {}, { cacheTtlMs = 1200
       }
       const snap = await ref.get();
       const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      cache.set(cacheKey, { data: rows, expiresAt: Date.now() + cacheTtlMs });
-      // Also mirror into memory store as backup
-      const mem = getMemoryStore(collectionName);
-      for (const r of rows) {
-        mem.set(String(r.id), r);
+      if (ttl > 0) {
+        cache.set(cacheKey, { data: rows, expiresAt: Date.now() + ttl });
+      }
+      if (!isProductionEnv() || allowMemoryFallbackInProd()) {
+        const mem = getMemoryStore(collectionName);
+        for (const r of rows) {
+          mem.set(String(r.id), r);
+        }
       }
       return rows;
     } catch (err) {
-      if (isQuotaExceededError(err)) {
+      if (shouldUseMemoryFallback(err)) {
         const allMem = Array.from(getMemoryStore(collectionName).values());
         return allMem.filter((item) =>
           Object.entries(filters).every(([k, v]) => v === undefined || v === null || v === '' || item[k] === v)
@@ -121,6 +150,7 @@ export async function listDocs(collectionName, filters = {}, { cacheTtlMs = 1200
       throw err;
     }
   }
+  shouldUseMemoryFallback(null);
   const all = Array.from(getMemoryStore(collectionName).values());
   return all.filter((item) =>
     Object.entries(filters).every(([k, v]) => v === undefined || v === null || v === '' || item[k] === v)
@@ -131,37 +161,40 @@ export async function saveDoc(collectionName, docId, data) {
   const id = String(docId);
   const now = new Date().toISOString();
   invalidateCollectionCache(collectionName);
-  const store = getMemoryStore(collectionName);
-  const prevMem = store.get(id) || { createdAt: now };
-  const nextMem = { ...prevMem, ...data, id, updatedAt: now };
-  store.set(id, nextMem);
-
   const db = getFirestoreDb();
   if (db) {
     try {
       const ref = db.collection(collectionName).doc(id);
-      await ref.set({ ...data, id, updatedAt: now }, { merge: true });
-      return nextMem;
+      const payload = { ...data, id, updatedAt: now };
+      await ref.set(payload, { merge: true });
+      const snap = await ref.get();
+      const merged = snap.exists ? { id: snap.id, ...snap.data() } : payload;
+      if (!isProductionEnv() || allowMemoryFallbackInProd()) {
+        getMemoryStore(collectionName).set(id, merged);
+      }
+      return merged;
     } catch (err) {
-      if (isQuotaExceededError(err)) {
-        return { ...nextMem, _quotaFallback: true };
+      if (shouldUseMemoryFallback(err)) {
+        const store = getMemoryStore(collectionName);
+        const prevMem = store.get(id) || { createdAt: now };
+        const nextMem = { ...prevMem, ...data, id, updatedAt: now, _quotaFallback: true };
+        store.set(id, nextMem);
+        return nextMem;
       }
       throw err;
     }
   }
+  shouldUseMemoryFallback(null);
+  const store = getMemoryStore(collectionName);
+  const prevMem = store.get(id) || { createdAt: now };
+  const nextMem = { ...prevMem, ...data, id, updatedAt: now };
+  store.set(id, nextMem);
   return nextMem;
 }
 
 export async function batchSaveDocs(collectionName, items, idField = 'id') {
   const now = new Date().toISOString();
   invalidateCollectionCache(collectionName);
-  const store = getMemoryStore(collectionName);
-  for (const item of items) {
-    const id = String(item[idField] || crypto.randomUUID());
-    const prev = store.get(id) || { createdAt: now };
-    store.set(id, { ...prev, ...item, [idField]: id, updatedAt: now });
-  }
-
   const db = getFirestoreDb();
   if (db) {
     const chunkSize = 200;
@@ -175,12 +208,36 @@ export async function batchSaveDocs(collectionName, items, idField = 'id') {
       }
       await batch.commit();
       if (i + chunkSize < items.length) {
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    if (!isProductionEnv() || allowMemoryFallbackInProd()) {
+      const store = getMemoryStore(collectionName);
+      for (const item of items) {
+        const id = String(item[idField] || crypto.randomUUID());
+        store.set(id, { ...(store.get(id) || { createdAt: now }), ...item, [idField]: id, updatedAt: now });
       }
     }
     return items.length;
   }
+  shouldUseMemoryFallback(null);
+  const store = getMemoryStore(collectionName);
+  for (const item of items) {
+    const id = String(item[idField] || crypto.randomUUID());
+    const prev = store.get(id) || { createdAt: now };
+    store.set(id, { ...prev, ...item, [idField]: id, updatedAt: now });
+  }
   return items.length;
+}
+
+export async function runFirestoreTransaction(fn) {
+  const db = getFirestoreDb();
+  if (db) {
+    const res = await db.runTransaction(async (tx) => fn(tx, db));
+    return res;
+  }
+  shouldUseMemoryFallback(null);
+  return fn(null, null);
 }
 
 export async function deleteDocById(collectionName, docId) {
@@ -191,43 +248,104 @@ export async function deleteDocById(collectionName, docId) {
     try {
       await db.collection(collectionName).doc(id).delete();
     } catch (err) {
-      if (!isQuotaExceededError(err)) throw err;
+      if (!shouldUseMemoryFallback(err)) throw err;
     }
+  } else {
+    shouldUseMemoryFallback(null);
   }
   return getMemoryStore(collectionName).delete(id);
 }
 
-// Security: Password hashing & HMAC session token
+export async function writeAuditLog(entry, { throwOnError = false } = {}) {
+  try {
+    const logId = `audit_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const record = {
+      id: logId,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    const db = getFirestoreDb();
+    if (db) {
+      await db.collection('audit_logs').doc(logId).set(record);
+      invalidateCollectionCache('audit_logs');
+    } else if (!isProductionEnv() || allowMemoryFallbackInProd()) {
+      getMemoryStore('audit_logs').set(logId, record);
+    } else if (throwOnError) {
+      throw new Error('監査ログの保存先（Firestore）が利用できません');
+    }
+    return record;
+  } catch (err) {
+    console.error('Audit log write failed:', err?.message || err);
+    if (throwOnError) throw err;
+    return null;
+  }
+}
+
+// Password policy & hashing (scrypt only; plaintext authentication is removed)
+export const MIN_PASSWORD_LENGTH = 10;
+
+export function validatePasswordStrength(password) {
+  const pw = String(password || '');
+  if (pw.length < MIN_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      error: `パスワードは${MIN_PASSWORD_LENGTH}文字以上で設定してください`,
+    };
+  }
+  return { ok: true };
+}
+
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  const pw = String(password || '');
+  if (!pw) {
+    throw new Error('パスワードが指定されていません');
+  }
+  const hash = crypto.scryptSync(pw, salt, 64).toString('hex');
   return `${salt}:${hash}`;
 }
 
 export function verifyPassword(password, storedValue) {
-  if (!storedValue) return false;
+  if (!storedValue || typeof storedValue !== 'string') return false;
   if (!storedValue.includes(':')) {
-    // Legacy plaintext fallback
-    return String(password) === String(storedValue);
+    return false;
   }
   const [salt, key] = storedValue.split(':');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(key, 'hex'), Buffer.from(derived, 'hex'));
+  if (!salt || !key) return false;
+  try {
+    const keyBuf = Buffer.from(key, 'hex');
+    const derivedBuf = crypto.scryptSync(String(password ?? ''), salt, 64);
+    if (keyBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  } catch {
+    return false;
+  }
 }
 
-function getSessionSecret() {
-  return process.env.SESSION_SECRET || 'grit-dev-secret-change-in-production';
+export function getSessionSecret() {
+  const secret = process.env.SESSION_SECRET;
+  if (secret && String(secret).trim().length >= 16) {
+    return String(secret).trim();
+  }
+  if (isProductionEnv()) {
+    throw new Error('本番環境で安全なSESSION_SECRET（16文字以上）が設定されていません');
+  }
+  return 'grit-local-dev-secret-do-not-use-in-prod';
 }
 
 export function signSessionToken(payloadObj) {
+  const secret = getSessionSecret();
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const nowSec = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
     JSON.stringify({
       ...payloadObj,
-      exp: Math.floor(Date.now() / 1000) + 60 * 60 * 12, // 12 hours
+      jti: crypto.randomBytes(12).toString('hex'),
+      iat: nowSec,
+      exp: nowSec + 60 * 60 * 8, // 8 hours
     })
   ).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', secret)
     .update(`${header}.${body}`)
     .digest('base64url');
   return `${header}.${body}.${sig}`;
@@ -238,22 +356,105 @@ export function verifySessionToken(token) {
   const parts = String(token).split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
+  let secret;
+  try {
+    secret = getSessionSecret();
+  } catch {
+    return null;
+  }
   const expected = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', secret)
     .update(`${header}.${body}`)
     .digest('base64url');
-  if (sig !== expected) return null;
-  const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
   if (parsed.exp && parsed.exp < Math.floor(Date.now() / 1000)) return null;
   return parsed;
 }
 
-export function requireAuth(req, allowedRoles = []) {
+export async function revokeUserSessions(userId, reason = 'account_state_changed') {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const revokedAt = new Date().toISOString();
+  const doc = {
+    userId: uid,
+    revokedAt,
+    revokedAtMs: Date.now(),
+    reason,
+  };
+  getMemoryStore('revoked_sessions').set(uid, doc);
+  const db = getFirestoreDb();
+  if (db) {
+    try {
+      await db.collection('revoked_sessions').doc(uid).set(doc, { merge: true });
+      invalidateCollectionCache('revoked_sessions');
+    } catch (err) {
+      console.error('Failed to persist session revocation:', err?.message || err);
+    }
+  }
+}
+
+export async function isSessionRevoked(user) {
+  if (!user?.id) return false;
+  const uid = String(user.id).trim();
+  let rev = getMemoryStore('revoked_sessions').get(uid) || null;
+  const db = getFirestoreDb();
+  if (db && !rev) {
+    try {
+      const snap = await db.collection('revoked_sessions').doc(uid).get();
+      if (snap.exists) {
+        rev = snap.data() || null;
+        if (rev) getMemoryStore('revoked_sessions').set(uid, rev);
+      }
+    } catch {
+      // ignore transient read error and continue checking account status
+    }
+  }
+  if (rev?.revokedAtMs && user.iat) {
+    const revSec = Math.floor(Number(rev.revokedAtMs) / 1000);
+    if (Number(user.iat) <= revSec) return true;
+  }
+  try {
+    const liveAcc = await getDocById('accounts', uid);
+    if (liveAcc) {
+      if (liveAcc.status === '無効' || liveAcc.status === '承認待ち') return true;
+      if (liveAcc.passwordChangedAt && user.iat) {
+        const pwSec = Math.floor(new Date(liveAcc.passwordChangedAt).getTime() / 1000);
+        if (Number.isFinite(pwSec) && Number(user.iat) < pwSec) return true;
+      }
+    }
+  } catch {
+    // ignore if store unavailable
+  }
+  return false;
+}
+
+export async function requireAuth(req, allowedRoles = [], { allowPasswordChangeOnly = false } = {}) {
   const authHeader = req.headers?.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const user = verifySessionToken(token);
   if (!user) {
     return { ok: false, status: 401, error: '認証が必要です（再ログインしてください）' };
+  }
+  if (await isSessionRevoked(user)) {
+    return { ok: false, status: 401, code: 'SESSION_REVOKED', error: 'セッションが無効化されています（再ログインしてください）' };
+  }
+  if (user.mustChangePassword && !allowPasswordChangeOnly) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      error: '初回ログインまたはセキュリティ要件のため、先にパスワード変更を完了してください',
+    };
   }
   if (allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
     return { ok: false, status: 403, error: 'この操作を行う権限がありません' };
@@ -265,18 +466,47 @@ const LOGIN_ATTEMPTS = new Map();
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 
-export function getRateLimitKey(req, loginId = '') {
-  const ip =
+export function getClientIp(req) {
+  return (
     String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim() ||
     String(req.headers?.['x-real-ip'] || '').trim() ||
-    'unknown_ip';
-  return `${ip}:${String(loginId || '').trim().toLowerCase()}`;
+    'unknown_ip'
+  );
 }
 
-export function checkLoginRateLimit(key) {
-  const entry = LOGIN_ATTEMPTS.get(key);
-  if (!entry) return { locked: false, remainingSec: 0 };
+export function getRateLimitKey(req, loginId = '') {
+  const ip = getClientIp(req);
+  const idPart = String(loginId || '').trim().toLowerCase() || '__unknown__';
+  return `${ip}:${idPart}`;
+}
+
+export function getIpRateLimitKey(req) {
+  return `ip:${getClientIp(req)}`;
+}
+
+function rateLimitDocId(key) {
+  return crypto.createHash('sha256').update(String(key || '')).digest('hex');
+}
+
+export async function checkLoginRateLimit(key) {
   const now = Date.now();
+  let entry = LOGIN_ATTEMPTS.get(key) || null;
+  const db = getFirestoreDb();
+  if (db) {
+    try {
+      const snap = await db.collection('login_rate_limits').doc(rateLimitDocId(key)).get();
+      if (snap.exists) {
+        const dbEntry = snap.data();
+        if (!entry || (dbEntry.updatedAtMs || 0) > (entry.updatedAtMs || 0)) {
+          entry = dbEntry;
+          LOGIN_ATTEMPTS.set(key, dbEntry);
+        }
+      }
+    } catch {
+      // fallback to memory entry
+    }
+  }
+  if (!entry) return { locked: false, remainingSec: 0 };
   if (entry.lockUntil && entry.lockUntil > now) {
     return {
       locked: true,
@@ -289,24 +519,64 @@ export function checkLoginRateLimit(key) {
   return { locked: false, remainingSec: 0 };
 }
 
-export function recordLoginFailure(key) {
+export async function recordLoginFailure(key, maxAttempts = MAX_LOGIN_ATTEMPTS) {
   const now = Date.now();
   const prev = LOGIN_ATTEMPTS.get(key) || { count: 0, firstAt: now, lockUntil: 0 };
-  if (now - prev.firstAt > LOCKOUT_WINDOW_MS) {
-    LOGIN_ATTEMPTS.set(key, { count: 1, firstAt: now, lockUntil: 0 });
-    return;
+  const nextEntry =
+    now - prev.firstAt > LOCKOUT_WINDOW_MS
+      ? { key, count: 1, firstAt: now, lockUntil: 0, updatedAtMs: now }
+      : {
+          key,
+          count: prev.count + 1,
+          firstAt: prev.firstAt,
+          lockUntil: prev.count + 1 >= maxAttempts ? now + LOCKOUT_WINDOW_MS : 0,
+          updatedAtMs: now,
+        };
+  LOGIN_ATTEMPTS.set(key, nextEntry);
+  const db = getFirestoreDb();
+  if (db) {
+    try {
+      await db.collection('login_rate_limits').doc(rateLimitDocId(key)).set(nextEntry, { merge: true });
+    } catch {
+      // ignore persistence error
+    }
   }
-  const nextCount = prev.count + 1;
-  const lockUntil = nextCount >= MAX_LOGIN_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : 0;
-  LOGIN_ATTEMPTS.set(key, {
-    count: nextCount,
-    firstAt: prev.firstAt,
-    lockUntil,
-  });
 }
 
-export function clearLoginFailures(key) {
+export async function clearLoginFailures(key) {
   LOGIN_ATTEMPTS.delete(key);
+  const db = getFirestoreDb();
+  if (db) {
+    try {
+      await db.collection('login_rate_limits').doc(rateLimitDocId(key)).delete();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+export function normalizeNameKey(rawName) {
+  return String(rawName || '')
+    .replace(/（.*?）|\(.*?\)/g, '')
+    .replace(/[\s　]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function namesMatch(a, b) {
+  const ka = normalizeNameKey(a);
+  const kb = normalizeNameKey(b);
+  if (!ka || !kb) return false;
+  return ka === kb || ka.includes(kb) || kb.includes(ka);
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function sendJson(res, statusCode, body) {

@@ -1,4 +1,4 @@
-import { isFirestoreEnabled, listDocs, sendJson } from './_utils.js';
+import { isFirestoreEnabled, isProductionEnv, listDocs, sendJson } from './_utils.js';
 
 export default async function handler(req, res) {
   try {
@@ -7,12 +7,13 @@ export default async function handler(req, res) {
     const templates = await listDocs('monthly_templates');
     return sendJson(res, 200, {
       ok: true,
-      storage: firestore ? 'firestore' : 'memory-fallback',
+      version: 'v35',
+      storage: firestore ? 'firestore' : (isProductionEnv() ? 'unconfigured-error' : 'memory-fallback'),
       accountCount: accounts.length,
       templateCount: templates.length,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message });
+    return sendJson(res, 500, { ok: false, version: 'v35', error: err.message });
   }
 }

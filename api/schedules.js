@@ -1,18 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  getDocById,
   listDocs,
   saveDoc,
   batchSaveDocs,
   deleteDocById,
+  runFirestoreTransaction,
+  getFirestoreDb,
   requireAuth,
   isFirestoreEnabled,
   isQuotaExceededError,
   sendJson,
+  writeAuditLog,
+  getClientIp,
+  namesMatch,
 } from './_utils.js';
 import {
   generateMonthFromFirstDay,
   sortMonthSchedule,
+  validateScheduleConflicts,
 } from '../lib/schedule-engine.js';
 
 function loadJsonSeed(relPath) {
@@ -71,16 +78,86 @@ function buildUnsubmittedReports(schedules, reports, now = new Date()) {
   return unsubmitted.sort((a, b) => a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot));
 }
 
-export default async function handler(req, res) {
-  const auth = requireAuth(req);
-  if (!auth.ok) {
-    return sendJson(res, auth.status, { ok: false, error: auth.error });
+function isAllBranchReception(user) {
+  if (!user || user.role !== 'reception') return false;
+  const br = String(user.branch || '').trim();
+  return !br || br === '全支部' || br === '本部';
+}
+
+function isBranchScoped(user, recordBranch) {
+  if (!user) return false;
+  if (user.role === 'hq') return true;
+  if (user.role === 'reception') {
+    if (isAllBranchReception(user)) return true;
+    return String(recordBranch || '').trim() === String(user.branch).trim();
   }
+  if (user.role === 'teacher') {
+    const userBranch = String(user.branch || '').trim();
+    const targetBranch = String(recordBranch || '').trim();
+    if (!userBranch || !targetBranch) return false;
+    return userBranch === targetBranch;
+  }
+  return false;
+}
+
+function isAssignedTeacher(user, lesson) {
+  if (!user || !lesson) return false;
+  if (user.role === 'hq') return true;
+  if (user.role === 'reception') {
+    return isBranchScoped(user, lesson.branch);
+  }
+  if (user.role !== 'teacher') return false;
+  if (!isBranchScoped(user, lesson.branch)) return false;
+
+  const userTeacherId = String(user.teacherId || user.linkedTeacherId || '').trim();
+  const lessonTeacherId = String(lesson.teacherId || '').trim();
+  if (userTeacherId && lessonTeacherId) {
+    return userTeacherId === lessonTeacherId;
+  }
+
+  const candidateNames = [user.linkedTeacherName, user.kanjiName, user.name]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const lessonTeacherName = String(lesson.teacherName || '').trim();
+  const defaultTeacherName = String(lesson.defaultTeacherName || '').trim();
+  return candidateNames.some(
+    (n) => (lessonTeacherName && namesMatch(n, lessonTeacherName)) || (defaultTeacherName && namesMatch(n, defaultTeacherName))
+  );
+}
+
+async function resolveParentStudentNames(user, allStudents) {
+  const names = new Set();
+  if (user.linkedStudentName) names.add(String(user.linkedStudentName).trim());
+  try {
+    const links = await listDocs('parent_student_links', { parentAccountId: user.id });
+    for (const l of links) {
+      if (l.studentName) names.add(String(l.studentName).trim());
+      if (l.studentId) {
+        const found = allStudents.find((s) => String(s.studentId) === String(l.studentId));
+        if (found?.name) names.add(String(found.name).trim());
+      }
+    }
+  } catch {
+    // optional collection
+  }
+  return Array.from(names);
+}
+
+export default async function handler(req, res) {
+  const auth = await requireAuth(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
+  }
+
+  const user = auth.user;
 
   try {
     if (req.method === 'GET') {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const yearMonth = url.searchParams.get('yearMonth') || '2026-12';
+      if (!/^\d{4}-\d{2}$/.test(yearMonth)) {
+        return sendJson(res, 400, { ok: false, error: 'yearMonthはYYYY-MM形式で指定してください' });
+      }
 
       let templates = await listDocs('monthly_templates');
       if (templates.length === 0) {
@@ -112,20 +189,80 @@ export default async function handler(req, res) {
       const absences = await listDocs('absence_requests');
       const unpaidList = await listDocs('unpaid_list');
       const reports = await listDocs('lesson_reports');
-      const unsubmittedReports = buildUnsubmittedReports(schedulesForUnsubCheck, reports, now);
+      const allUnsubmitted = buildUnsubmittedReports(schedulesForUnsubCheck, reports, now);
+
+      // Role-based data filtering (server-side enforcement)
+      let scopedTemplates = templates;
+      let scopedStudents = students;
+      let scopedTeachers = teachers;
+      let scopedSchedules = monthSchedules;
+      let scopedAbsences = absences;
+      let scopedUnpaid = unpaidList;
+      let scopedReports = reports;
+      let scopedUnsubmitted = allUnsubmitted;
+
+      if (user.role === 'student') {
+        const myName = user.linkedStudentName || user.kanjiName || user.name || '';
+        scopedTemplates = templates.filter((t) => namesMatch(t.studentName, myName));
+        scopedStudents = students.filter((s) => namesMatch(s.name, myName));
+        scopedTeachers = [];
+        scopedSchedules = monthSchedules.filter((s) => namesMatch(s.studentName, myName));
+        scopedAbsences = absences.filter((a) => namesMatch(a.studentName, myName));
+        scopedUnpaid = unpaidList.filter((u) => namesMatch(u.studentName, myName));
+        scopedReports = reports.filter((r) => namesMatch(r.studentName, myName));
+        scopedUnsubmitted = [];
+      } else if (user.role === 'parent') {
+        const childNames = await resolveParentStudentNames(user, students);
+        const matchesAnyChild = (targetName) => childNames.some((cn) => namesMatch(targetName, cn));
+        scopedTemplates = templates.filter((t) => matchesAnyChild(t.studentName));
+        scopedStudents = students.filter((s) => matchesAnyChild(s.name));
+        scopedTeachers = [];
+        scopedSchedules = monthSchedules.filter((s) => matchesAnyChild(s.studentName));
+        scopedAbsences = absences.filter((a) => matchesAnyChild(a.studentName));
+        scopedUnpaid = unpaidList.filter((u) => matchesAnyChild(u.studentName));
+        scopedReports = reports.filter((r) => matchesAnyChild(r.studentName));
+        scopedUnsubmitted = [];
+      } else if (user.role === 'teacher') {
+        const myTeacherName = user.linkedTeacherName || user.kanjiName || user.name || '';
+        scopedSchedules = monthSchedules.filter(
+          (s) => namesMatch(s.teacherName, myTeacherName) || namesMatch(s.defaultTeacherName, myTeacherName)
+        );
+        const myStudentNames = new Set(scopedSchedules.map((s) => String(s.studentName || '').trim()).filter(Boolean));
+        scopedTemplates = templates.filter((t) => namesMatch(t.teacherName, myTeacherName));
+        scopedStudents = students.filter((s) => Array.from(myStudentNames).some((mn) => namesMatch(s.name, mn)));
+        scopedTeachers = teachers.filter((t) => namesMatch(t.name, myTeacherName));
+        scopedAbsences = absences.filter(
+          (a) => namesMatch(a.teacherName, myTeacherName) || Array.from(myStudentNames).some((mn) => namesMatch(a.studentName, mn))
+        );
+        scopedUnpaid = [];
+        scopedReports = reports.filter(
+          (r) => namesMatch(r.teacherName, myTeacherName) || String(r.submittedBy || '') === String(user.id)
+        );
+        scopedUnsubmitted = allUnsubmitted.filter((u) => namesMatch(u.teacherName, myTeacherName));
+      } else if (user.role === 'reception') {
+        if (user.branch && user.branch !== '全支部' && user.branch !== '本部') {
+          scopedTemplates = templates.filter((t) => !t.branch || t.branch === user.branch);
+          scopedStudents = students.filter((s) => !s.branch || s.branch === user.branch);
+          scopedSchedules = monthSchedules.filter((s) => !s.branch || s.branch === user.branch);
+          scopedAbsences = absences.filter((a) => !a.branch || a.branch === user.branch);
+          scopedUnpaid = unpaidList.filter((u) => !u.branch || u.branch === user.branch);
+          scopedReports = reports.filter((r) => !r.branch || r.branch === user.branch);
+          scopedUnsubmitted = allUnsubmitted.filter((u) => !u.branch || u.branch === user.branch);
+        }
+      }
 
       return sendJson(res, 200, {
         ok: true,
         storage: isFirestoreEnabled() ? 'firestore' : 'memory',
         yearMonth,
-        templates,
-        students,
-        teachers,
-        schedules: monthSchedules,
-        absences,
-        unpaidList,
-        reports,
-        unsubmittedReports,
+        templates: scopedTemplates,
+        students: scopedStudents,
+        teachers: scopedTeachers,
+        schedules: scopedSchedules,
+        absences: scopedAbsences,
+        unpaidList: scopedUnpaid,
+        reports: scopedReports,
+        unsubmittedReports: scopedUnsubmitted,
       });
     }
 
@@ -133,6 +270,9 @@ export default async function handler(req, res) {
       const { action, payload } = req.body || {};
 
       if (action === 'IMPORT_DEFAULT_ASSIGNMENTS') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '基本授業割当の一括取込権限がありません' });
+        }
         const { assignments = [] } = payload || {};
         if (!Array.isArray(assignments) || assignments.length === 0) {
           return sendJson(res, 400, { ok: false, error: '取り込む配列データがありません' });
@@ -140,13 +280,51 @@ export default async function handler(req, res) {
 
         const { normalizeAssignment } = await import('../lib/schedule-engine.js');
         const normalized = assignments.map((item, idx) => normalizeAssignment(item, idx));
+        if (user.role === 'reception' && user.branch && user.branch !== '全支部' && user.branch !== '本部') {
+          const invalidBranch = normalized.some((a) => a.branch && a.branch !== user.branch);
+          if (invalidBranch) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外の割当データは取り込めません' });
+          }
+        }
 
         await batchSaveDocs('monthly_templates', normalized, 'assignmentId');
+        await writeAuditLog({
+          action: 'IMPORT_DEFAULT_ASSIGNMENTS',
+          actorId: user.id,
+          role: user.role,
+          count: normalized.length,
+          ip: getClientIp(req),
+        });
         return sendJson(res, 200, { ok: true, count: normalized.length });
       }
 
       if (action === 'SAVE_MONTH_SCHEDULES') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '月間スケジュールの保存権限がありません' });
+        }
         const { yearMonth, schedules = [] } = payload || {};
+        if (!/^\d{4}-\d{2}$/.test(String(yearMonth))) {
+          return sendJson(res, 400, { ok: false, error: 'yearMonthはYYYY-MM形式で指定してください' });
+        }
+        if (!Array.isArray(schedules)) {
+          return sendJson(res, 400, { ok: false, error: 'schedulesは配列で指定してください' });
+        }
+        if (user.role === 'reception' && !isAllBranchReception(user)) {
+          const hasOtherBranch = schedules.some((item) => !isBranchScoped(user, item?.branch));
+          if (hasOtherBranch) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外のスケジュールは一括保存できません' });
+          }
+        }
+
+        const conflicts = validateScheduleConflicts(schedules, { travelBufferMin: 45 });
+        if (conflicts.length > 0) {
+          return sendJson(res, 409, {
+            ok: false,
+            error: `授業の重複・移動時間不足が検出されました（${conflicts[0].message}）`,
+            conflicts,
+          });
+        }
+
         const sorted = sortMonthSchedule(schedules);
 
         let templates = await listDocs('monthly_templates');
@@ -176,6 +354,14 @@ export default async function handler(req, res) {
           if (deltaEntries.length > 0) {
             await batchSaveDocs('lesson_schedules', deltaEntries, 'scheduleId');
           }
+          await writeAuditLog({
+            action: 'SAVE_MONTH_SCHEDULES',
+            actorId: user.id,
+            role: user.role,
+            yearMonth,
+            persistedDiffCount: deltaEntries.length,
+            ip: getClientIp(req),
+          });
           return sendJson(res, 200, {
             ok: true,
             count: sorted.length,
@@ -184,13 +370,12 @@ export default async function handler(req, res) {
           });
         } catch (saveErr) {
           if (isQuotaExceededError(saveErr)) {
-            return sendJson(res, 200, {
-              ok: true,
-              count: sorted.length,
-              persistedDiffCount: deltaEntries.length,
-              quotaFallback: true,
+            return sendJson(res, 503, {
+              ok: false,
+              code: 'FIRESTORE_QUOTA_EXCEEDED',
+              error: 'Firestoreの日次書き込み上限に達したため保存を完了できませんでした。時間をおいて再試行してください。',
               yearMonth,
-              warning: 'Firestoreの日次書き込み上限に達しているため一時メモリに保持しました（翌日の上限リセット後に再保存できます）',
+              attemptedDiffCount: deltaEntries.length,
             });
           }
           throw saveErr;
@@ -198,10 +383,65 @@ export default async function handler(req, res) {
       }
 
       if (action === 'UPDATE_SCHEDULE_ENTRY') {
+        if (!['hq', 'reception', 'teacher'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '授業予定を更新する権限がありません' });
+        }
         const { entry } = payload || {};
         if (!entry?.scheduleId) {
           return sendJson(res, 400, { ok: false, error: 'scheduleIdが必要です' });
         }
+
+        const ym = String(entry.yearMonth || entry.date || '').slice(0, 7);
+        let existingEntry = await getDocById('lesson_schedules', String(entry.scheduleId));
+        let monthRows = null;
+
+        if (/^\d{4}-\d{2}$/.test(ym)) {
+          let templates = await listDocs('monthly_templates');
+          if (templates.length === 0) templates = loadJsonSeed('public/data/default-assignments.json');
+          const savedRows = await listDocs('lesson_schedules', { yearMonth: ym });
+          monthRows = generateMonthFromFirstDay(ym, templates, savedRows);
+          if (!existingEntry) {
+            existingEntry = monthRows.find((r) => String(r.scheduleId) === String(entry.scheduleId)) || null;
+          }
+        }
+
+        const effectiveCurrent = existingEntry || entry;
+        if (!isBranchScoped(user, effectiveCurrent.branch) || !isBranchScoped(user, entry.branch)) {
+          return sendJson(res, 403, { ok: false, error: '他支部の授業予定は更新できません' });
+        }
+
+        if (user.role === 'teacher') {
+          if (!isAssignedTeacher(user, effectiveCurrent)) {
+            return sendJson(res, 403, { ok: false, error: '担当外の授業予定は更新できません' });
+          }
+          if (
+            existingEntry?.branch &&
+            entry.branch &&
+            String(existingEntry.branch).trim() !== String(entry.branch).trim()
+          ) {
+            return sendJson(res, 403, { ok: false, error: '講師は授業の支部を変更できません' });
+          }
+          const nextTeacherName = entry.teacherName ?? existingEntry?.teacherName;
+          const nextTeacherId = entry.teacherId ?? existingEntry?.teacherId;
+          if (!isAssignedTeacher(user, { ...effectiveCurrent, teacherName: nextTeacherName, teacherId: nextTeacherId })) {
+            return sendJson(res, 403, { ok: false, error: '担当講師を他の講師へ変更する権限がありません' });
+          }
+        }
+
+        if (monthRows) {
+          const merged = monthRows.map((r) =>
+            r.scheduleId === entry.scheduleId ? { ...r, ...entry, isCustomized: true } : r
+          );
+          const conflicts = validateScheduleConflicts(merged, { travelBufferMin: 45 });
+          if (conflicts.length > 0) {
+            return sendJson(res, 409, {
+              ok: false,
+              error: `授業重複または移動時間不足のため保存できません: ${conflicts[0].message}`,
+              conflicts,
+            });
+          }
+        }
+
         const saved = await saveDoc('lesson_schedules', entry.scheduleId, {
           ...entry,
           isCustomized: true,
@@ -210,7 +450,13 @@ export default async function handler(req, res) {
       }
 
       if (action === 'CREATE_DEFAULT_ASSIGNMENT') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '基本授業割当を作成する権限がありません' });
+        }
         const { assignment } = payload || {};
+        if (!isBranchScoped(user, assignment?.branch)) {
+          return sendJson(res, 403, { ok: false, error: '他支部の基本授業割当は作成できません' });
+        }
         const { normalizeAssignment } = await import('../lib/schedule-engine.js');
         const existing = await listDocs('monthly_templates');
         const maxOrder = existing.reduce((m, x) => Math.max(m, Number(x.sortOrder || 0)), 0);
@@ -227,9 +473,15 @@ export default async function handler(req, res) {
       }
 
       if (action === 'UPDATE_DEFAULT_ASSIGNMENT') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '基本授業割当を更新する権限がありません' });
+        }
         const { assignment } = payload || {};
         if (!assignment?.assignmentId) {
           return sendJson(res, 400, { ok: false, error: 'assignmentIdが必要です' });
+        }
+        if (!isBranchScoped(user, assignment?.branch)) {
+          return sendJson(res, 403, { ok: false, error: '他支部の基本授業割当は更新できません' });
         }
         const { normalizeAssignment } = await import('../lib/schedule-engine.js');
         const normalized = normalizeAssignment(assignment);
@@ -238,6 +490,9 @@ export default async function handler(req, res) {
       }
 
       if (action === 'DELETE_DEFAULT_ASSIGNMENT') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '基本授業割当を削除する権限がありません' });
+        }
         const { assignmentId } = payload || {};
         if (!assignmentId) {
           return sendJson(res, 400, { ok: false, error: 'assignmentIdが必要です' });
@@ -247,9 +502,15 @@ export default async function handler(req, res) {
       }
 
       if (action === 'UPDATE_STUDENT_QUOTA') {
+        if (!['hq', 'reception'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '月間コマ数を変更する権限がありません' });
+        }
         const { student } = payload || {};
         if (!student?.studentId) {
           return sendJson(res, 400, { ok: false, error: 'studentIdが必要です' });
+        }
+        if (!isBranchScoped(user, student?.branch)) {
+          return sendJson(res, 403, { ok: false, error: '他支部の生徒コマ数は変更できません' });
         }
         const saved = await saveDoc('student_quotas', student.studentId, student);
         return sendJson(res, 200, { ok: true, student: saved });
@@ -257,31 +518,100 @@ export default async function handler(req, res) {
 
       if (action === 'CREATE_ABSENCE_REQUEST') {
         const { request } = payload || {};
-        const absenceId = request?.absenceId || `abs_${Date.now()}`;
-        const savedReq = await saveDoc('absence_requests', absenceId, {
-          ...request,
-          absenceId,
-          status: request?.status || 'pending',
-        });
-        if (request?.scheduleId) {
-          await saveDoc('lesson_schedules', request.scheduleId, {
-            scheduleId: request.scheduleId,
-            status: 'absent',
-            isCustomized: true,
-          });
+        if (!request?.studentName || !request?.date) {
+          return sendJson(res, 400, { ok: false, error: '生徒氏名と欠席日を指定してください' });
+        }
+        // Student/parent may only submit absence for themselves/linked child
+        if (user.role === 'student') {
+          const myName = user.linkedStudentName || user.kanjiName || user.name || '';
+          if (!namesMatch(request.studentName, myName)) {
+            return sendJson(res, 403, { ok: false, error: '他の生徒の欠席申請は作成できません' });
+          }
+        } else if (user.role === 'parent') {
+          const students = await listDocs('student_quotas');
+          const childNames = await resolveParentStudentNames(user, students);
+          if (!childNames.some((cn) => namesMatch(request.studentName, cn))) {
+            return sendJson(res, 403, { ok: false, error: '紐づいていない生徒の欠席申請は作成できません' });
+          }
+        } else if (!['hq', 'reception', 'teacher'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '欠席申請を作成する権限がありません' });
         }
 
+        const absenceId = request?.absenceId || `abs_${Date.now()}`;
+        const nowIso = new Date().toISOString();
+        const absenceRecord = {
+          ...request,
+          absenceId,
+          requestedBy: user.id,
+          requestedByRole: user.role,
+          createdAt: nowIso,
+          status: request?.status || 'pending',
+        };
+
+        await runFirestoreTransaction(async (tx, db) => {
+          if (tx && db) {
+            if (request?.scheduleId) {
+              const schRef = db.collection('lesson_schedules').doc(String(request.scheduleId));
+              const schSnap = await tx.get(schRef);
+              if (!schSnap.exists) {
+                throw new Error('指定された授業IDが存在しません');
+              }
+              const schData = schSnap.data() || {};
+              const reqStuId = String(request.studentId || '').trim();
+              const schStuId = String(schData.studentId || '').trim();
+              if (reqStuId && schStuId && reqStuId !== schStuId) {
+                throw new Error('指定された授業の生徒と申請内容が一致しません');
+              }
+              if (schData.studentName && !namesMatch(schData.studentName, request.studentName)) {
+                throw new Error('指定された授業の生徒氏名と申請内容が一致しません');
+              }
+              if (schData.date && String(schData.date) !== String(request.date)) {
+                throw new Error('指定された授業の日付と申請日が一致しません');
+              }
+              if (request.timeSlot && schData.timeSlot && String(schData.timeSlot) !== String(request.timeSlot)) {
+                throw new Error('指定された授業の時間帯と申請時間帯が一致しません');
+              }
+              if (['absent', 'cancelled', 'rescheduled'].includes(String(schData.status || ''))) {
+                throw new Error('この授業は既に欠席・取消・振替処理済みです');
+              }
+              tx.set(
+                schRef,
+                { scheduleId: String(request.scheduleId), status: 'absent', isCustomized: true, updatedAt: nowIso },
+                { merge: true }
+              );
+            }
+            const absRef = db.collection('absence_requests').doc(absenceId);
+            tx.set(absRef, { ...absenceRecord, id: absenceId, updatedAt: nowIso }, { merge: true });
+          } else {
+            if (request?.scheduleId) {
+              const existingSch = await getDocById('lesson_schedules', String(request.scheduleId));
+              if (!existingSch) {
+                throw new Error('指定された授業IDが存在しません');
+              }
+              if (existingSch.studentName && !namesMatch(existingSch.studentName, request.studentName)) {
+                throw new Error('指定された授業の生徒氏名と申請内容が一致しません');
+              }
+              if (existingSch.date && String(existingSch.date) !== String(request.date)) {
+                throw new Error('指定された授業の日付と申請日が一致しません');
+              }
+              if (['absent', 'cancelled', 'rescheduled'].includes(String(existingSch.status || ''))) {
+                throw new Error('この授業は既に欠席・取消・振替処理済みです');
+              }
+              await saveDoc('lesson_schedules', request.scheduleId, {
+                scheduleId: request.scheduleId,
+                status: 'absent',
+                isCustomized: true,
+              });
+            }
+            await saveDoc('absence_requests', absenceId, absenceRecord);
+          }
+        });
+
+        const savedReq = absenceRecord;
         const accounts = await listDocs('accounts');
         const stuName = String(request?.studentName || '').trim();
         const tchName = String(request?.teacherName || '').trim();
         const brName = String(request?.branch || '').trim();
-
-        const matchesName = (candidate, target) => {
-          const c = String(candidate || '').trim();
-          const t = String(target || '').trim();
-          if (!c || !t) return false;
-          return c === t || c.includes(t) || t.includes(c);
-        };
 
         const notifyAccountId = String(request?.notifyAccountId || 'AUTO_LINKED').trim();
         const linkedRecipients = accounts.filter((acc) => {
@@ -295,10 +625,10 @@ export default async function handler(req, res) {
             return !acc.branch || acc.branch === '全支部' || acc.branch === '本部' || acc.branch === brName;
           }
           if (acc.role === 'teacher') {
-            return matchesName(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
+            return namesMatch(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
           }
           if (acc.role === 'student' || acc.role === 'parent') {
-            return matchesName(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
+            return namesMatch(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
           }
           return false;
         });
@@ -336,7 +666,7 @@ export default async function handler(req, res) {
               recipientRole: rec.role,
               messages: [{ type: 'text', text: msgText }],
               meta: { type: 'absence_request', absenceId, studentName: stuName, teacherName: tchName },
-              sentBy: auth.user.id,
+              sentBy: user.id,
               status: 'simulated_no_token',
             });
             lineDeliveries.push({
@@ -365,7 +695,7 @@ export default async function handler(req, res) {
               recipientRole: rec.role,
               messages: [{ type: 'text', text: msgText }],
               meta: { type: 'absence_request', absenceId, studentName: stuName, teacherName: tchName },
-              sentBy: auth.user.id,
+              sentBy: user.id,
               status: lineRes.ok ? 'sent' : 'failed',
               httpStatus: lineRes.status,
               response: bodyText,
@@ -388,7 +718,7 @@ export default async function handler(req, res) {
       }
 
       if (action === 'SUBMIT_LESSON_REPORT') {
-        if (!['teacher', 'hq'].includes(auth.user.role)) {
+        if (!['teacher', 'hq'].includes(user.role)) {
           return sendJson(res, 403, { ok: false, error: '指導報告書の提出は講師または本部アカウントのみ可能です' });
         }
 
@@ -410,13 +740,6 @@ export default async function handler(req, res) {
         const savedReports = [];
         const lineDeliveries = [];
 
-        const matchesName = (candidate, target) => {
-          const c = String(candidate || '').trim();
-          const t = String(target || '').trim();
-          if (!c || !t) return false;
-          return c === t || c.includes(t) || t.includes(c);
-        };
-
         for (let idx = 0; idx < columns.length; idx++) {
           const col = columns[idx];
           const stuName = String(col.studentName || '').trim();
@@ -429,9 +752,9 @@ export default async function handler(req, res) {
             classType: report.classType || '通常CL',
             timeSlot: report.timeSlot,
             branch: report.branch || '',
-            teacherName: report.teacherName || auth.user.linkedTeacherName || auth.user.name || '',
-            submittedBy: auth.user.id,
-            submittedByRole: auth.user.role,
+            teacherName: report.teacherName || user.linkedTeacherName || user.name || '',
+            submittedBy: user.id,
+            submittedByRole: user.role,
             submittedAt,
             deadlineAt: deadlineDt.toISOString(),
             isLate,
@@ -462,7 +785,7 @@ export default async function handler(req, res) {
             if (acc.status === '無効') return false;
             if (acc.role === 'hq') return true;
             if (acc.role === 'student' || acc.role === 'parent') {
-              return matchesName(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
+              return namesMatch(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
             }
             return false;
           });
@@ -483,15 +806,22 @@ export default async function handler(req, res) {
             const logId = `line_rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
             const status = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
 
+            let deliveryStatus = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
+            let httpStatus = null;
+            let responseBody = '';
             if (toId && accessToken) {
-              await fetch('https://api.line.me/v2/bot/message/push', {
+              const lineResp = await fetch('https://api.line.me/v2/bot/message/push', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
                   Authorization: `Bearer ${accessToken}`,
+                  'X-Line-Retry-Key': logId,
                 },
                 body: JSON.stringify({ to: toId, messages: [{ type: 'text', text: msgText }] }),
               });
+              httpStatus = lineResp.status;
+              responseBody = await lineResp.text();
+              deliveryStatus = lineResp.ok ? 'sent' : 'failed';
             }
 
             await saveDoc('notification_logs', logId, {
@@ -500,14 +830,16 @@ export default async function handler(req, res) {
               recipientRole: rec.role,
               messages: [{ type: 'text', text: msgText }],
               meta: { type: 'lesson_report', reportId, studentName: stuName },
-              sentBy: auth.user.id,
-              status,
+              sentBy: user.id,
+              status: deliveryStatus,
+              ...(httpStatus !== null ? { httpStatus, response: responseBody } : {}),
             });
 
             lineDeliveries.push({
               accountId: rec.id || rec.loginId,
               name: rec.name,
               role: rec.role,
+              status: deliveryStatus,
               status,
             });
           }
@@ -521,7 +853,7 @@ export default async function handler(req, res) {
       }
 
       if (action === 'TRANSFER_HANDOVER_TO_TEACHER') {
-        if (!['hq', 'reception', 'teacher'].includes(auth.user.role)) {
+        if (!['hq', 'reception', 'teacher'].includes(user.role)) {
           return sendJson(res, 403, { ok: false, error: '代行引継の転送権限がありません' });
         }
         const { reportId, targetTeacherName, note = '' } = payload || {};
@@ -544,19 +876,13 @@ export default async function handler(req, res) {
           targetTransferTeacher: cleanTeacher,
           transferredToTeacher: cleanTeacher,
           transferredAt,
-          transferredBy: auth.user.id,
+          transferredBy: user.id,
           transferNote: String(note || '').trim(),
         });
 
         const accounts = await listDocs('accounts');
-        const matchesName = (candidate, target) => {
-          const c = String(candidate || '').trim();
-          const t = String(target || '').trim();
-          if (!c || !t) return false;
-          return c === t || c.includes(t) || t.includes(c);
-        };
         const teacherRecipients = accounts.filter(
-          (acc) => acc.status !== '無効' && acc.role === 'teacher' && matchesName(acc.linkedTeacherName || acc.kanjiName || acc.name, cleanTeacher)
+          (acc) => acc.status !== '無効' && acc.role === 'teacher' && namesMatch(acc.linkedTeacherName || acc.kanjiName || acc.name, cleanTeacher)
         );
 
         const msgText = [
@@ -594,7 +920,7 @@ export default async function handler(req, res) {
             recipientRole: rec.role,
             messages: [{ type: 'text', text: msgText }],
             meta: { type: 'handover_transfer', reportId: updatedReport.reportId, targetTeacherName: cleanTeacher },
-            sentBy: auth.user.id,
+            sentBy: user.id,
             status,
           });
           deliveries.push({ accountId: rec.id || rec.loginId, name: rec.name, status });
@@ -608,31 +934,112 @@ export default async function handler(req, res) {
       }
 
       if (action === 'CONFIRM_RESCHEDULE') {
-        const { absenceId, rescheduledEntry, notifyAccountId = 'AUTO_LINKED' } = payload || {};
-        if (absenceId) {
-          await saveDoc('absence_requests', absenceId, {
-            absenceId,
-            status: 'rescheduled',
-            rescheduledScheduleId: rescheduledEntry?.scheduleId || null,
-          });
+        if (!['hq', 'reception', 'teacher'].includes(user.role)) {
+          return sendJson(res, 403, { ok: false, error: '振替確定を行う権限がありません' });
         }
-        if (rescheduledEntry?.scheduleId) {
+        const { absenceId, rescheduledEntry, notifyAccountId = 'AUTO_LINKED' } = payload || {};
+        if (!rescheduledEntry?.scheduleId || !rescheduledEntry?.date || !rescheduledEntry?.timeSlot) {
+          return sendJson(res, 400, { ok: false, error: '振替先のscheduleId・日付・時間帯が必要です' });
+        }
+        if (!isBranchScoped(user, rescheduledEntry.branch)) {
+          return sendJson(res, 403, { ok: false, error: '他支部の振替確定権限がありません' });
+        }
+
+        // Prevent duplicate rescheduling of the same absence request atomically
+        const nowIso = new Date().toISOString();
+        const txResult = await runFirestoreTransaction(async (tx, db) => {
+          if (tx && db) {
+            if (absenceId) {
+              const absRef = db.collection('absence_requests').doc(String(absenceId));
+              const absSnap = await tx.get(absRef);
+              if (!absSnap.exists) {
+                return { conflict: true, error: '対象の欠席申請が見つかりません' };
+              }
+              const absData = absSnap.data() || {};
+              if (absData.status === 'rescheduled') {
+                return { conflict: true, error: 'この欠席申請は既に振替確定済みです（二重振替を防止しました）' };
+              }
+              const absStuId = String(absData.studentId || '').trim();
+              const resStuId = String(rescheduledEntry.studentId || '').trim();
+              if (absStuId && resStuId && absStuId !== resStuId) {
+                return { conflict: true, error: '振替先の生徒IDが元の欠席申請と一致しません' };
+              }
+              if (absData.studentName && rescheduledEntry.studentName && !namesMatch(absData.studentName, rescheduledEntry.studentName)) {
+                return { conflict: true, error: '振替先の生徒氏名が元の欠席申請と一致しません' };
+              }
+              if (user.role === 'teacher' && !isAssignedTeacher(user, rescheduledEntry)) {
+                return { conflict: true, error: '講師は自分が担当可能な授業枠のみ振替確定できます' };
+              }
+              const targetSchRef = db.collection('lesson_schedules').doc(String(rescheduledEntry.scheduleId));
+              const targetSchSnap = await tx.get(targetSchRef);
+              if (targetSchSnap.exists) {
+                const curTarget = targetSchSnap.data() || {};
+                const hasBookedStudent =
+                  curTarget.studentName &&
+                  String(curTarget.studentName).trim() !== '' &&
+                  String(curTarget.studentName).trim() !== '空き' &&
+                  curTarget.status !== 'absent' &&
+                  curTarget.status !== 'cancelled' &&
+                  !curTarget.isVacant;
+                if (hasBookedStudent) {
+                  return { conflict: true, error: '指定された振替先の授業枠は既に埋まっています' };
+                }
+              }
+              tx.set(
+                absRef,
+                {
+                  status: 'rescheduled',
+                  rescheduledScheduleId: rescheduledEntry.scheduleId,
+                  rescheduledAt: nowIso,
+                  rescheduledBy: user.id,
+                  updatedAt: nowIso,
+                },
+                { merge: true }
+              );
+            }
+            const schRef = db.collection('lesson_schedules').doc(String(rescheduledEntry.scheduleId));
+            tx.set(
+              schRef,
+              {
+                ...rescheduledEntry,
+                status: 'rescheduled',
+                isCustomized: true,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+            return { conflict: false };
+          }
+
+          if (absenceId) {
+            const allAbs = await listDocs('absence_requests', {}, { cacheTtlMs: 0 });
+            const curAbs = allAbs.find((a) => String(a.absenceId || a.id) === String(absenceId));
+            if (curAbs?.status === 'rescheduled') {
+              return { conflict: true, error: 'この欠席申請は既に振替確定済みです（二重振替を防止しました）' };
+            }
+            await saveDoc('absence_requests', absenceId, {
+              absenceId,
+              status: 'rescheduled',
+              rescheduledScheduleId: rescheduledEntry.scheduleId,
+              rescheduledAt: nowIso,
+              rescheduledBy: user.id,
+            });
+          }
           await saveDoc('lesson_schedules', rescheduledEntry.scheduleId, {
             ...rescheduledEntry,
             status: 'rescheduled',
             isCustomized: true,
           });
+          return { conflict: false };
+        });
+
+        if (txResult?.conflict) {
+          return sendJson(res, 409, { ok: false, error: txResult.error });
         }
 
         const accounts = await listDocs('accounts');
         const stuName = String(rescheduledEntry?.studentName || '').trim();
         const tchName = String(rescheduledEntry?.teacherName || '').trim();
-        const matchesName = (candidate, target) => {
-          const c = String(candidate || '').trim();
-          const t = String(target || '').trim();
-          if (!c || !t) return false;
-          return c === t || c.includes(t) || t.includes(c);
-        };
 
         const recipients = accounts.filter((acc) => {
           if (acc.status === '無効') return false;
@@ -641,10 +1048,10 @@ export default async function handler(req, res) {
           }
           if (acc.lineFriendRegistered === false && !acc.lineUserId) return false;
           if (acc.role === 'teacher') {
-            return matchesName(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
+            return namesMatch(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
           }
           if (acc.role === 'student' || acc.role === 'parent') {
-            return matchesName(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
+            return namesMatch(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
           }
           return false;
         });
@@ -663,27 +1070,44 @@ export default async function handler(req, res) {
           const toId = String(rec.lineUserId || '').trim();
           const logId = `line_res_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
           const status = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
+          let resDeliveryStatus = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
+          let resHttpStatus = null;
+          let resBody = '';
           if (toId && accessToken) {
-            await fetch('https://api.line.me/v2/bot/message/push', {
+            const lineResp = await fetch('https://api.line.me/v2/bot/message/push', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${accessToken}`,
+                'X-Line-Retry-Key': logId,
               },
               body: JSON.stringify({ to: toId, messages: [{ type: 'text', text: msgText }] }),
             });
+            resHttpStatus = lineResp.status;
+            resBody = await lineResp.text();
+            resDeliveryStatus = lineResp.ok ? 'sent' : 'failed';
           }
           await saveDoc('notification_logs', logId, {
             to: toId || rec.loginId,
             recipientName: rec.name,
             recipientRole: rec.role,
             messages: [{ type: 'text', text: msgText }],
-            meta: { type: 'reschedule_confirmed', scheduleId: rescheduledEntry?.scheduleId },
-            sentBy: auth.user.id,
-            status,
+            meta: { type: 'reschedule_confirmed', absenceId, scheduleId: rescheduledEntry?.scheduleId },
+            sentBy: user.id,
+            status: resDeliveryStatus,
+            ...(resHttpStatus !== null ? { httpStatus: resHttpStatus, response: resBody } : {}),
           });
-          lineDeliveries.push({ accountId: rec.id || rec.loginId, name: rec.name, role: rec.role, status });
+          lineDeliveries.push({ accountId: rec.id || rec.loginId, name: rec.name, role: rec.role, status: resDeliveryStatus });
         }
+
+        await writeAuditLog({
+          action: 'CONFIRM_RESCHEDULE',
+          actorId: user.id,
+          role: user.role,
+          absenceId,
+          scheduleId: rescheduledEntry.scheduleId,
+          ip: getClientIp(req),
+        });
 
         return sendJson(res, 200, { ok: true, lineDeliveries });
       }

@@ -1,16 +1,22 @@
+import crypto from 'node:crypto';
 import {
   getDocById,
   listDocs,
   saveDoc,
   verifyPassword,
   hashPassword,
+  validatePasswordStrength,
   signSessionToken,
   isFirestoreEnabled,
+  isProductionEnv,
   sendJson,
   getRateLimitKey,
+  getIpRateLimitKey,
   checkLoginRateLimit,
   recordLoginFailure,
   clearLoginFailures,
+  writeAuditLog,
+  getClientIp,
 } from './_utils.js';
 
 export default async function handler(req, res) {
@@ -19,85 +25,157 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { loginId, password, lineUserId } = req.body || {};
+    const { loginId, password, lineUserId, newPassword } = req.body || {};
+    const ipRateKey = getIpRateLimitKey(req);
+    const rateKey = getRateLimitKey(req, loginId || lineUserId || '');
 
-    // Bootstrap default HQ admin if accounts collection is empty
+    const ipStatus = await checkLoginRateLimit(ipRateKey);
+    const acctStatus = await checkLoginRateLimit(rateKey);
+    if (ipStatus.locked || acctStatus.locked) {
+      const rem = Math.max(ipStatus.remainingSec || 0, acctStatus.remainingSec || 0);
+      await writeAuditLog({
+        action: 'LOGIN_RATE_LIMITED',
+        loginId: String(loginId || ''),
+        ip: getClientIp(req),
+        remainingSec: rem,
+      });
+      return sendJson(res, 429, {
+        ok: false,
+        error: `ログイン試行回数が上限に達しました。${rem}秒後に再試行してください。`,
+      });
+    }
+
+    // Bootstrap initial HQ admin ONLY when explicitly enabled via ALLOW_BOOTSTRAP_ADMIN=true
     const existingAccounts = await listDocs('accounts');
-    if (existingAccounts.length === 0) {
+    if (existingAccounts.length === 0 && process.env.ALLOW_BOOTSTRAP_ADMIN === 'true') {
+      const bootstrapPassword =
+        String(process.env.INITIAL_ADMIN_PASSWORD || '').trim() ||
+        crypto.randomBytes(12).toString('base64url');
       await saveDoc('accounts', 'admin', {
         loginId: 'admin',
         name: 'GRIT本部管理者',
         role: 'hq',
         branch: '本部',
-        passwordHash: hashPassword('grit2026'),
-        mustChangePassword: false,
+        passwordHash: hashPassword(bootstrapPassword),
+        mustChangePassword: true,
+        status: '有効',
+        bootstrappedAt: new Date().toISOString(),
       });
+      console.warn(
+        '[BOOTSTRAP] Initial admin account created (mustChangePassword=true). Check INITIAL_ADMIN_PASSWORD or reset via secure admin flow.'
+      );
     }
 
     let account = null;
     if (lineUserId) {
-      const matched = await listDocs('accounts', { lineUserId });
+      const matched = await listDocs('accounts', { lineUserId: String(lineUserId).trim() });
       account = matched[0] || null;
     }
     if (!account && loginId) {
-      account = await getDocById('accounts', loginId);
+      const cleanId = String(loginId).trim();
+      account = await getDocById('accounts', cleanId);
       if (!account) {
-        const matched = await listDocs('accounts', { loginId });
+        const matched = await listDocs('accounts', { loginId: cleanId });
         account = matched[0] || null;
       }
     }
 
     if (!account) {
+      await recordLoginFailure(rateKey, 5);
+      await recordLoginFailure(ipRateKey, 25);
+      await writeAuditLog({
+        action: 'LOGIN_FAILED_UNKNOWN_USER',
+        loginId: String(loginId || ''),
+        ip: getClientIp(req),
+      });
       return sendJson(res, 401, {
         ok: false,
-        error: 'アカウントが見つかりません',
+        error: 'IDまたはパスワードが正しくありません',
         storage: isFirestoreEnabled() ? 'firestore' : 'memory',
       });
     }
 
     if (account.status === '承認待ち') {
+      await writeAuditLog({
+        action: 'LOGIN_BLOCKED_PENDING',
+        accountId: account.id,
+        ip: getClientIp(req),
+      });
       return sendJson(res, 403, {
         ok: false,
         error: '現在、本部との相互確認待ちです。相互確認完了後にログイン可能となります。',
       });
     }
     if (account.status === '無効') {
+      await writeAuditLog({
+        action: 'LOGIN_BLOCKED_DISABLED',
+        accountId: account.id,
+        ip: getClientIp(req),
+      });
       return sendJson(res, 403, {
         ok: false,
         error: 'このアカウントは無効化されています。本部へお問い合わせください。',
       });
     }
 
-    const rateKey = getRateLimitKey(req, loginId || account.loginId || account.id);
-    const rateStatus = checkLoginRateLimit(rateKey);
-    if (rateStatus.locked) {
-      return sendJson(res, 429, {
-        ok: false,
-        error: `ログイン試行回数が上限に達しました。${rateStatus.remainingSec}秒後に再試行してください。`,
-      });
-    }
-
     if (!password) {
-      recordLoginFailure(rateKey);
+      await recordLoginFailure(rateKey, 5);
+      await recordLoginFailure(ipRateKey, 25);
       return sendJson(res, 401, {
         ok: false,
         error: 'IDまたはパスワードが正しくありません',
       });
     }
 
-    const valid = verifyPassword(password, account.passwordHash || account.password);
+    const valid = verifyPassword(password, account.passwordHash);
     if (!valid) {
-      recordLoginFailure(rateKey);
+      await recordLoginFailure(rateKey, 5);
+      await recordLoginFailure(ipRateKey, 25);
+      await writeAuditLog({
+        action: 'LOGIN_FAILED_BAD_PASSWORD',
+        accountId: account.id,
+        loginId: account.loginId || account.id,
+        ip: getClientIp(req),
+      });
       return sendJson(res, 401, {
         ok: false,
         error: 'IDまたはパスワードが正しくありません',
       });
     }
 
-    clearLoginFailures(rateKey);
+    await clearLoginFailures(rateKey);
 
-    const updated = await saveDoc('accounts', account.id, {
+    let mustChangePassword = Boolean(account.mustChangePassword);
+    const patch = {
       lastLoginAt: new Date().toISOString(),
+    };
+
+    if (mustChangePassword && newPassword) {
+      const pwCheck = validatePasswordStrength(newPassword);
+      if (!pwCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: pwCheck.error });
+      }
+      if (String(newPassword) === String(password)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: '現在のパスワードとは異なる新しいパスワードを設定してください',
+        });
+      }
+      patch.passwordHash = hashPassword(String(newPassword));
+      patch.mustChangePassword = false;
+      patch.passwordChangedAt = new Date().toISOString();
+      mustChangePassword = false;
+    }
+
+    const updated = await saveDoc('accounts', account.id, patch);
+
+    await writeAuditLog({
+      action: 'LOGIN_SUCCESS',
+      accountId: updated.id,
+      loginId: updated.loginId || updated.id,
+      role: updated.role || 'student',
+      mustChangePassword,
+      ip: getClientIp(req),
     });
 
     const token = signSessionToken({
@@ -110,17 +188,19 @@ export default async function handler(req, res) {
       lineFriendRegistered: Boolean(updated.lineFriendRegistered ?? true),
       linkedStudentName: updated.linkedStudentName || '',
       linkedTeacherName: updated.linkedTeacherName || '',
+      mustChangePassword,
     });
 
     const { password: _p, passwordHash: _ph, ...safeAccount } = updated;
     return sendJson(res, 200, {
       ok: true,
       token,
-      storage: isFirestoreEnabled() ? 'firestore' : 'memory',
-      account: safeAccount,
+      mustChangePassword,
+      storage: isFirestoreEnabled() ? 'firestore' : isProductionEnv() ? 'error' : 'memory',
+      account: { ...safeAccount, mustChangePassword },
     });
   } catch (err) {
     console.error('Login error:', err);
-    return sendJson(res, 500, { ok: false, error: 'ログイン処理でエラーが発生しました' });
+    return sendJson(res, 500, { ok: false, error: err.message || 'ログイン処理でエラーが発生しました' });
   }
 }

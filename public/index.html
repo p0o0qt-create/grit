@@ -895,6 +895,15 @@
   </main>
 
   <script type="module">
+function escapeHtml(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
     let authToken = '';
     let currentUser = null;
     let state = {
@@ -1102,9 +1111,9 @@
       const branchSel = document.getElementById('filterBranch');
       const resBranchSel = document.getElementById('rescheduleBranchSelect');
       const prevBranch = branchSel.value;
-      branchSel.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${b}">${b}</option>`).join('');
+      branchSel.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
       if (prevBranch && branches.includes(prevBranch)) branchSel.value = prevBranch;
-      resBranchSel.innerHTML = branches.map((b) => `<option value="${b}">${b}</option>`).join('');
+      resBranchSel.innerHTML = branches.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
 
       const teacherSel = document.getElementById('filterTeacher');
       const prevTeacher = teacherSel.value;
@@ -1451,7 +1460,7 @@
       const brFilterEl = document.getElementById('quotaFilterBranch');
       if (brFilterEl) {
         const prevBr = brFilterEl.value;
-        brFilterEl.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${b}">${b}</option>`).join('');
+        brFilterEl.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
         if (prevBr && branches.includes(prevBr)) brFilterEl.value = prevBr;
       }
 
@@ -1582,42 +1591,42 @@
       const newBr = document.getElementById('newDefBranch');
       if (newBr) {
         const prev = newBr.value;
-        newBr.innerHTML = branches.map((b) => `<option value="${b}">${b}</option>`).join('');
+        newBr.innerHTML = branches.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
         if (prev && branches.includes(prev)) newBr.value = prev;
       }
 
       const newTch = document.getElementById('newDefTeacher');
       if (newTch) {
         const prev = newTch.value;
-        newTch.innerHTML = ['<option value="">（未割当）</option>', ...teachers.map((n) => `<option value="${n}">${n}</option>`)].join('');
+        newTch.innerHTML = ['<option value="">（未割当）</option>', ...teachers.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)].join('');
         if (prev) newTch.value = prev;
       }
 
       const newStu = document.getElementById('newDefStudent');
       if (newStu) {
         const prev = newStu.value;
-        newStu.innerHTML = ['<option value="空き">空き</option>', ...students.map((n) => `<option value="${n}">${n}</option>`)].join('');
+        newStu.innerHTML = ['<option value="空き">空き</option>', ...students.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)].join('');
         if (prev) newStu.value = prev;
       }
 
       const fBr = document.getElementById('defFilterBranch');
       if (fBr) {
         const prev = fBr.value;
-        fBr.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${b}">${b}</option>`).join('');
+        fBr.innerHTML = '<option value="">全支部</option>' + branches.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
         if (prev) fBr.value = prev;
       }
 
       const fTch = document.getElementById('defFilterTeacher');
       if (fTch) {
         const prev = fTch.value;
-        fTch.innerHTML = '<option value="">全講師</option><option value="__UNASSIGNED__">（未割当）</option>' + teachers.map((n) => `<option value="${n}">${n}</option>`).join('');
+        fTch.innerHTML = '<option value="">全講師</option><option value="__UNASSIGNED__">（未割当）</option>' + teachers.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
         if (prev) fTch.value = prev;
       }
 
       const fStu = document.getElementById('defFilterStudent');
       if (fStu) {
         const prev = fStu.value;
-        fStu.innerHTML = '<option value="">全生徒・空き</option><option value="空き">空き枠のみ</option>' + students.map((n) => `<option value="${n}">${n}</option>`).join('');
+        fStu.innerHTML = '<option value="">全生徒・空き</option><option value="空き">空き枠のみ</option>' + students.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
         if (prev) fStu.value = prev;
       }
     }
@@ -2458,12 +2467,12 @@
       const stuListEl = document.getElementById('masterStudentNamesList');
       if (stuListEl) {
         const names = getAllStudentNames();
-        stuListEl.innerHTML = names.map((n) => `<option value="${n.replace(/"/g, '&quot;')}"></option>`).join('');
+        stuListEl.innerHTML = names.map((n) => `<option value="${escapeHtml(n.replace(/"/g, '&quot;'))}"></option>`).join('');
       }
       const tchListEl = document.getElementById('masterTeacherNamesList');
       if (tchListEl) {
         const tNames = getAllTeacherNames();
-        tchListEl.innerHTML = tNames.map((n) => `<option value="${n.replace(/"/g, '&quot;')}"></option>`).join('');
+        tchListEl.innerHTML = tNames.map((n) => `<option value="${escapeHtml(n.replace(/"/g, '&quot;'))}"></option>`).join('');
       }
     }
 

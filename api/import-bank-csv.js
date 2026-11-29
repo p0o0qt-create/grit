@@ -3,56 +3,102 @@ import {
   batchSaveDocs,
   requireAuth,
   sendJson,
+  writeAuditLog,
+  getClientIp,
 } from './_utils.js';
 import { parseBankCsv, buildUnpaidListFromCsv } from '../lib/billing-csv.js';
+
+const MAX_CSV_BYTES = 2 * 1024 * 1024; // 2MB
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
   }
 
-  const auth = requireAuth(req, ['hq', 'reception']);
+  const auth = await requireAuth(req, ['hq', 'reception']);
   if (!auth.ok) {
-    return sendJson(res, auth.status, { ok: false, error: auth.error });
+    return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
   }
 
   try {
-    const { csvText, yearMonth = '2026-12', billingRecords } = req.body || {};
-    if (!csvText) {
+    const { csvText, yearMonth = '2026-12', reason = '銀行CSV入金取込' } = req.body || {};
+    if (!csvText || typeof csvText !== 'string') {
       return sendJson(res, 400, { ok: false, error: 'CSVテキストが空です' });
     }
-
-    const csvRows = parseBankCsv(csvText);
-    let targetBills = Array.isArray(billingRecords) ? billingRecords : [];
-
-    // If no billingRecords passed, generate baseline bills from student_quotas (e.g., 1コマ 4,000円換算)
-    if (targetBills.length === 0) {
-      const existingBills = await listDocs('billing_records', { yearMonth });
-      if (existingBills.length > 0) {
-        targetBills = existingBills;
-      } else {
-        const students = await listDocs('student_quotas');
-        targetBills = students
-          .filter((s) => s.status === '在籍中')
-          .map((s) => {
-            const quota = s.overridesByMonth?.[yearMonth] ?? s.defaultMonthlyQuota ?? 4;
-            return {
-              billingId: `${yearMonth}_${s.studentId}`,
-              yearMonth,
-              studentId: s.studentId,
-              studentName: s.name,
-              branch: s.branch || '',
-              billedAmount: Number(quota) * 4000,
-              lineUserId: s.lineUserId || '',
-            };
-          });
-      }
+    if (Buffer.byteLength(csvText, 'utf8') > MAX_CSV_BYTES) {
+      return sendJson(res, 400, { ok: false, error: 'CSVファイルサイズが上限（2MB）を超えています' });
+    }
+    if (!/^\d{4}-\d{2}$/.test(String(yearMonth))) {
+      return sendJson(res, 400, { ok: false, error: 'yearMonthはYYYY-MM形式で指定してください' });
     }
 
-    const { unpaidList, reconciledBilling } = buildUnpaidListFromCsv(csvRows, targetBills);
+    const csvRows = parseBankCsv(csvText, { maxRows: 2000 });
+    const existingBills = await listDocs('billing_records', { yearMonth }, { cacheTtlMs: 0 });
+    let targetBills = existingBills;
+    if (targetBills.length === 0) {
+      const students = await listDocs('student_quotas', {}, { cacheTtlMs: 0 });
+      targetBills = students
+        .filter((s) => s.status === '在籍中')
+        .map((s) => {
+          const quota = s.overridesByMonth?.[yearMonth] ?? s.defaultMonthlyQuota ?? 4;
+          return {
+            billingId: `${yearMonth}_${s.studentId}`,
+            yearMonth,
+            studentId: s.studentId,
+            studentName: s.name,
+            branch: s.branch || '',
+            billedAmount: Math.max(0, Number(quota) || 0) * 4000,
+            paidAmount: 0,
+            lineUserId: s.lineUserId || '',
+            changeHistory: [],
+          };
+        });
+    }
 
+    if (auth.user.role === 'reception' && auth.user.branch && auth.user.branch !== '全支部' && auth.user.branch !== '本部') {
+      targetBills = targetBills.filter((b) => !b.branch || b.branch === auth.user.branch);
+    }
+
+    const processedDocs = await listDocs('imported_payment_entries', { yearMonth }, { cacheTtlMs: 0 });
+    const processedIds = new Set(processedDocs.map((d) => String(d.paymentId || d.id || '')));
+
+    const { unpaidList, reconciledBilling, unmatchedRows, appliedPaymentIds, duplicateRows } = buildUnpaidListFromCsv(
+      csvRows,
+      targetBills,
+      {
+        processedPaymentIds: processedIds,
+        yearMonth,
+        actorId: auth.user.id,
+        reason: String(reason || '銀行CSV入金取込').trim(),
+      }
+    );
+
+    if (appliedPaymentIds.length > 0) {
+      await batchSaveDocs(
+        'imported_payment_entries',
+        appliedPaymentIds.map((pid) => ({
+          id: pid,
+          paymentId: pid,
+          yearMonth,
+          importedBy: auth.user.id,
+          importedAt: new Date().toISOString(),
+        })),
+        'paymentId'
+      );
+    }
     await batchSaveDocs('billing_records', reconciledBilling, 'billingId');
     await batchSaveDocs('unpaid_list', unpaidList, 'id');
+
+    await writeAuditLog({
+      action: 'BANK_CSV_IMPORTED',
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      yearMonth,
+      importedRows: csvRows.length,
+      unpaidCount: unpaidList.length,
+      unmatchedCount: unmatchedRows.length,
+      ip: getClientIp(req),
+    });
 
     return sendJson(res, 200, {
       ok: true,
@@ -61,9 +107,12 @@ export default async function handler(req, res) {
       totalUnpaidAmount: unpaidList.reduce((acc, item) => acc + item.unpaidAmount, 0),
       unpaidList,
       reconciledBilling,
+      unmatchedRows,
+      duplicateCount: duplicateRows.length,
+      duplicateRows,
     });
   } catch (err) {
     console.error('Import CSV error:', err);
-    return sendJson(res, 500, { ok: false, error: 'CSVインポート処理に失敗しました' });
+    return sendJson(res, 400, { ok: false, error: err.message || 'CSVインポート処理に失敗しました' });
   }
 }
