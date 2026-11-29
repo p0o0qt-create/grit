@@ -161,17 +161,17 @@ export default async function handler(req, res) {
 
       let templates = await listDocs('monthly_templates');
       if (templates.length === 0) {
-        templates = loadJsonSeed('public/data/default-assignments.json');
+        templates = loadJsonSeed('private_data/default-assignments.json');
       }
 
       let students = await listDocs('student_quotas');
       if (students.length === 0) {
-        students = loadJsonSeed('public/data/students-master.json');
+        students = loadJsonSeed('public/private_data/data/students-master.json');
       }
 
       let teachers = await listDocs('teachers_master');
       if (teachers.length === 0) {
-        teachers = loadJsonSeed('public/data/teachers-master.json');
+        teachers = loadJsonSeed('public/datprivate_data/a/teachers-master.json');
       }
 
       const savedSchedules = await listDocs('lesson_schedules', { yearMonth });
@@ -329,7 +329,7 @@ export default async function handler(req, res) {
 
         let templates = await listDocs('monthly_templates');
         if (templates.length === 0) {
-          templates = loadJsonSeed('public/data/default-assignments.json');
+          templates = loadJsonSeed('private_data/default-assignments.json');
         }
         const baseline = generateMonthFromFirstDay(yearMonth, templates, []);
         const baseMap = new Map(baseline.map((b) => [b.scheduleId, b]));
@@ -397,7 +397,7 @@ export default async function handler(req, res) {
 
         if (/^\d{4}-\d{2}$/.test(ym)) {
           let templates = await listDocs('monthly_templates');
-          if (templates.length === 0) templates = loadJsonSeed('public/data/default-assignments.json');
+          if (templates.length === 0) templates = loadJsonSeed('private_data/default-assignments.json');
           const savedRows = await listDocs('lesson_schedules', { yearMonth: ym });
           monthRows = generateMonthFromFirstDay(ym, templates, savedRows);
           if (!existingEntry) {

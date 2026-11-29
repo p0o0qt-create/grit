@@ -15,7 +15,7 @@ export default async function handler(req, res) {
   }
 
   // Restrict direct push API to operational roles (hq / reception / teacher)
-  const auth = requireAuth(req, ['hq', 'reception', 'teacher']);
+  const auth = await requireAuth(req, ['hq', 'reception', 'teacher']);
   if (!auth.ok) {
     return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
   }

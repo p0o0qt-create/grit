@@ -199,7 +199,7 @@ export default async function handler(req, res) {
     }
   }
 
-  const auth = requireAuth(req);
+  const auth = await requireAuth(req);
   if (!auth.ok) {
     return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
   }
