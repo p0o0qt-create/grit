@@ -13,8 +13,6 @@ const VALID_ROLES = ['hq', 'reception', 'teacher', 'student', 'parent'];
 
 const SELF_REGISTER_ROLES = ['teacher', 'student', 'parent'];
 
-const SELF_REGISTER_ROLES = ['teacher', 'student', 'parent'];
-
 export default async function handler(req, res) {
   if (req.method === 'POST' && req.body?.action === 'SELF_REGISTER') {
     try {

@@ -45,13 +45,14 @@
     table.kamoku-table th, table.kamoku-table td { border: 1px solid #cbd5e0; padding: 6px 8px; vertical-align: middle; }
     table.kamoku-table thead th { background: #d9d9d9; color: #1a202c; font-weight: 700; position: sticky; top: 0; z-index: 1; }
     .wd-badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-weight: 700; min-width: 26px; text-align: center; }
-    .wd-mon { background: #d9ead3; color: #1b4332; }
-    .wd-tue { background: #c9daf8; color: #1e3a8a; }
-    .wd-wed { background: #d9ead3; color: #1b4332; }
-    .wd-thu { background: #c9daf8; color: #1e3a8a; }
-    .wd-fri { background: #d9ead3; color: #1b4332; }
-    .wd-sat { background: #c9daf8; color: #1e3a8a; }
-    .wd-sun { background: #f8bbd0; color: #880e4f; }
+    .wd-mon { background: #dbeafe; color: #1e40af; }
+    .wd-tue { background: #fee2e2; color: #991b1b; }
+    .wd-wed { background: #cffafe; color: #155e75; }
+    .wd-thu { background: #dcfce7; color: #166534; }
+    .wd-fri { background: #fef3c7; color: #92400e; }
+    .wd-sat { background: #e0e7ff; color: #3730a3; }
+    .wd-sun { background: #fce7f3; color: #9d174d; }
+    .holiday-badge { display: block; font-size: 0.7rem; color: #c53030; font-weight: 700; margin-top: 2px; line-height: 1.2; }
     .row-vacant td { background: #fff9db !important; color: #665c00; }
     .vacant-pill { display: inline-block; background: #ffe066; color: #5c4700; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; }
     .hq-note-input { width: 165px; min-width: 130px; font-size: 0.82rem; padding: 5px 7px; }
@@ -230,7 +231,7 @@
       <!-- Tab 1: Monthly Schedule -->
       <div id="tab-monthly" class="tab-panel active card">
         <div class="toolbar">
-          <label>対象年月<input type="month" id="targetYearMonth" value="2026-12" /></label>
+          <label>対象年月<input type="month" id="targetYearMonth" value="2026-11" /></label>
           <label>支部フィルタ
             <select id="filterBranch"><option value="">全支部</option></select>
           </label>
@@ -288,26 +289,31 @@
 
       <!-- Tab 2: Absence & Reschedule -->
       <div id="tab-reschedule" class="tab-panel card">
-        <h2>欠席申請＆振替枠割り当て（講師空き枠・振替残日数ドロップダウン）</h2>
+        <h2>欠席申請＆振替枠割り当て（LINE友だち登録先通知・講師空き枠）</h2>
         <div class="grid-2">
           <div class="card">
-            <h3>欠席申請の登録</h3>
+            <h3>欠席申請の登録（LINE友だち登録先へ通知）</h3>
             <label>対象コマ（当月スケジュール）
               <select id="absenceTargetScheduleSelect"></select>
+            </label>
+            <label style="margin-top:8px;">通知先（LINE友だち登録済みアカウント）
+              <select id="absenceNotifyFriendSelect">
+                <option value="AUTO_LINKED">自動選択（該当生徒・保護者・担当講師・受付・本部の友だち登録先）</option>
+              </select>
             </label>
             <label style="margin-top:8px;">欠席理由
               <input type="text" id="absenceReasonInput" placeholder="体調不良・学校行事など" />
             </label>
-            <button class="danger" id="submitAbsenceBtn" style="margin-top:10px;">欠席申請を登録＆振替残日数+1</button>
+            <button class="danger" id="submitAbsenceBtn" style="margin-top:10px;">欠席申請を登録＆LINE友だち登録先へ通知</button>
           </div>
 
           <div class="card">
-            <h3>振替枠の確定＆個人LINE通知</h3>
+            <h3>振替枠の確定＆LINE友だち登録先通知</h3>
             <label>欠席生徒（振替残日数付きリスト）
               <select id="absentStudentDropdown"></select>
             </label>
             <div class="toolbar" style="margin-top:8px;">
-              <label>振替日<input type="date" id="rescheduleDateInput" value="2026-12-10" /></label>
+              <label>振替日<input type="date" id="rescheduleDateInput" value="2026-11-30" /></label>
               <label>支部
                 <select id="rescheduleBranchSelect"></select>
               </label>
@@ -324,10 +330,12 @@
             <label>講師空き枠（該当日時・支部の空き講師ドロップダウン）
               <select id="availableTeacherDropdown"></select>
             </label>
-            <label style="margin-top:8px;">通知先 LINE User ID（未登録時はログ記録）
-              <input type="text" id="targetLineUserIdInput" placeholder="U1234567890abcdef..." />
+            <label style="margin-top:8px;">通知先（LINE友だち登録済みアカウント）
+              <select id="targetLineFriendSelect">
+                <option value="AUTO_LINKED">自動選択（該当生徒・保護者・担当講師の友だち登録先）</option>
+              </select>
             </label>
-            <button class="success" id="confirmRescheduleBtn" style="margin-top:10px;">振替確定＆個人LINE通知送信</button>
+            <button class="success" id="confirmRescheduleBtn" style="margin-top:10px;">振替確定＆LINE友だち登録先へ通知送信</button>
           </div>
         </div>
       </div>
@@ -991,16 +999,22 @@
     });
 
     async function loadAllData() {
-      const ym = document.getElementById('targetYearMonth').value || '2026-12';
+      const ym = document.getElementById('targetYearMonth').value || '2026-11';
       state.yearMonth = ym;
       document.getElementById('quotaMonthLabel').textContent = ym;
 
-      const data = await apiFetch(`/api/schedules?yearMonth=${encodeURIComponent(ym)}`);
+      const [data, accRes] = await Promise.all([
+        apiFetch(`/api/schedules?yearMonth=${encodeURIComponent(ym)}`),
+        apiFetch('/api/accounts'),
+      ]);
       if (!data.ok) {
         alert(data.error || 'データ読込失敗');
         return;
       }
       state = { ...state, ...data };
+      if (accRes && accRes.ok && Array.isArray(accRes.accounts)) {
+        state.accounts = accRes.accounts;
+      }
       populateFilters();
       renderMonthlyTable();
       renderRescheduleControls();
@@ -1009,7 +1023,8 @@
       renderUnpaidTable(state.unpaidList);
       renderReportsWorkspace();
       populateMasterDataLists();
-      await loadAccounts();
+      renderAccountsTable();
+      syncDeleteAccountFormOptions();
     }
 
     const WEEKDAY_SHORT = {
@@ -1101,6 +1116,69 @@
       if (prevTeacher) teacherSel.value = prevTeacher;
     }
 
+    function getNthWeekdayOfMonth(year, month1to12, targetDow0to6, nth) {
+      const firstDow = new Date(year, month1to12 - 1, 1).getDay();
+      const offset = (targetDow0to6 - firstDow + 7) % 7;
+      return 1 + offset + (nth - 1) * 7;
+    }
+
+    function getVernalEquinoxDay(year) {
+      return Math.floor(20.8431 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4));
+    }
+
+    function getAutumnalEquinoxDay(year) {
+      return Math.floor(23.2488 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4));
+    }
+
+    function getJapaneseHolidayName(dateStr) {
+      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
+      const [yStr, mStr, dStr] = dateStr.split('-');
+      const year = Number(yStr);
+      const month = Number(mStr);
+      const day = Number(dStr);
+      const key = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+      const holidays = new Map();
+      const addH = (m, d, name) => {
+        holidays.set(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, name);
+      };
+
+      addH(1, 1, '元日');
+      addH(1, getNthWeekdayOfMonth(year, 1, 1, 2), '成人の日');
+      addH(2, 11, '建国記念の日');
+      addH(2, 23, '天皇誕生日');
+      addH(3, getVernalEquinoxDay(year), '春分の日');
+      addH(4, 29, '昭和の日');
+      addH(5, 3, '憲法記念日');
+      addH(5, 4, 'みどりの日');
+      addH(5, 5, 'こどもの日');
+      addH(7, getNthWeekdayOfMonth(year, 7, 1, 3), '海の日');
+      addH(8, 11, '山の日');
+      addH(9, getNthWeekdayOfMonth(year, 9, 1, 3), '敬老の日');
+      addH(9, getAutumnalEquinoxDay(year), '秋分の日');
+      addH(10, getNthWeekdayOfMonth(year, 10, 1, 2), 'スポーツの日');
+      addH(11, 3, '文化の日');
+      addH(11, 23, '勤労感謝の日');
+
+      if (holidays.has(key)) return holidays.get(key);
+
+      const dt = new Date(year, month - 1, day);
+      if (dt.getDay() !== 0) {
+        const prev = new Date(year, month - 1, day - 1);
+        const prevKey = `${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`;
+        if (prev.getDay() === 0 && holidays.has(prevKey)) {
+          return '振替休日';
+        }
+        if (month === 5 && day === 6) {
+          for (const dCheck of [3, 4, 5]) {
+            const cDt = new Date(year, 4, dCheck);
+            if (cDt.getDay() === 0) return '振替休日';
+          }
+        }
+      }
+      return '';
+    }
+
     function renderMonthlyTable() {
       const branch = document.getElementById('filterBranch').value;
       const weekday = document.getElementById('filterWeekday').value;
@@ -1152,6 +1230,7 @@
         const wdCls = WEEKDAY_CLASS[row.dayOfWeek] || '';
         const brBg = BRANCH_BG[row.branch] || '#ffffff';
         const hqVal = String(row.hqInstruction ?? row.note ?? '').replace(/"/g, '&quot;');
+        const holidayName = getJapaneseHolidayName(row.date);
         const stuDisplay = vacant
           ? `<span class="vacant-pill">空き</span>`
           : `${row.studentName}`;
@@ -1160,7 +1239,10 @@
 
         return `
           <tr class="${vacant ? 'row-vacant' : ''}">
-            <td style="text-align:center;font-weight:700;">${formatDayOnly(row.date)}</td>
+            <td style="text-align:center;font-weight:700;${holidayName ? 'background:#fff5f5;' : ''}">
+              <div>${formatDayOnly(row.date)}</div>
+              ${holidayName ? `<span class="holiday-badge">${holidayName}</span>` : ''}
+            </td>
             <td style="text-align:center;"><span class="wd-badge ${wdCls}">${wdShort}</span></td>
             <td style="background:${brBg};font-weight:600;">${row.branch || ''}</td>
             <td>${row.timeSlot || ''}</td>
@@ -1245,7 +1327,44 @@
         ? opts.map((o) => `<option value="${o.studentName}" data-absence-id="${o.latestId}" data-branch="${o.branch}" data-subject="${o.subject}">${o.studentName}（${o.branch} / ${o.subject}）— 振替残 ${o.rem}日</option>`).join('')
         : '<option value="">振替残日数が残っている欠席生徒はありません</option>';
 
+      populateLineFriendTargetDropdowns();
       refreshAvailableTeachers();
+    }
+
+    function populateLineFriendTargetDropdowns() {
+      const friendAccounts = (state.accounts || []).filter(
+        (a) => a.status !== '無効' && (a.lineFriendRegistered !== false || Boolean(a.lineUserId))
+      );
+      const buildOptions = (autoLabel) => {
+        const opts = [`<option value="AUTO_LINKED">${autoLabel}</option>`];
+        friendAccounts.forEach((acc) => {
+          const aid = String(acc.id || acc.loginId || '');
+          const rLabel = ROLE_LABELS[acc.role] || acc.role;
+          const linkInfo = [
+            acc.linkedStudentName && `生徒:${acc.linkedStudentName}`,
+            acc.linkedTeacherName && `講師:${acc.linkedTeacherName}`,
+          ].filter(Boolean).join(' / ');
+          const badge = acc.lineUserId ? 'LINE友だち連携済' : 'LINE友だち申請済';
+          opts.push(
+            `<option value="${aid}">${acc.name || aid}（${rLabel}${acc.branch ? '・' + acc.branch : ''}${linkInfo ? '｜' + linkInfo : ''}）[${badge}]</option>`
+          );
+        });
+        return opts.join('');
+      };
+
+      const absFriendSel = document.getElementById('absenceNotifyFriendSelect');
+      if (absFriendSel) {
+        const prev = absFriendSel.value;
+        absFriendSel.innerHTML = buildOptions('自動選択（該当生徒・保護者・担当講師・受付・本部のLINE友だち登録先）');
+        if (prev) absFriendSel.value = prev;
+      }
+
+      const reschedFriendSel = document.getElementById('targetLineFriendSelect');
+      if (reschedFriendSel) {
+        const prev = reschedFriendSel.value;
+        reschedFriendSel.innerHTML = buildOptions('自動選択（該当生徒・保護者・担当講師のLINE友だち登録先）');
+        if (prev) reschedFriendSel.value = prev;
+      }
     }
 
     function refreshAvailableTeachers() {
@@ -1799,6 +1918,7 @@
     document.getElementById('submitAbsenceBtn').addEventListener('click', async () => {
       const schedId = document.getElementById('absenceTargetScheduleSelect').value;
       const reason = document.getElementById('absenceReasonInput').value.trim();
+      const notifyAccountId = document.getElementById('absenceNotifyFriendSelect')?.value || 'AUTO_LINKED';
       const target = state.schedules.find((s) => s.scheduleId === schedId);
       if (!target) return;
 
@@ -1817,6 +1937,7 @@
               date: target.date,
               timeSlot: target.timeSlot,
               reason,
+              notifyAccountId,
             },
           },
         }),
@@ -1826,11 +1947,10 @@
         return;
       }
       const deliveries = Array.isArray(res.lineDeliveries) ? res.lineDeliveries : [];
-      const sentCount = deliveries.filter((d) => d.status === 'sent' || d.status === 'simulated_no_token').length;
-      const skippedCount = deliveries.filter((d) => d.status === 'skipped_no_line_id').length;
+      const names = deliveries.map((d) => d.name).filter(Boolean).join('、');
       alert(
         `欠席申請を登録しました。振替対象リストに反映されています。\n` +
-        `紐づき役職へのLINE配信処理: 対象${deliveries.length}件（送信/ログ記録${sentCount}件・LINE未連携${skippedCount}件）`
+        `LINE友だち登録先への通知処理: 対象${deliveries.length}件${names ? '（' + names + '）' : ''}`
       );
       await loadAllData();
     });
@@ -1843,7 +1963,7 @@
       const date = document.getElementById('rescheduleDateInput').value;
       const branch = document.getElementById('rescheduleBranchSelect').value;
       const timeSlot = document.getElementById('rescheduleSlotSelect').value;
-      const lineUserId = document.getElementById('targetLineUserIdInput').value.trim();
+      const notifyAccountId = document.getElementById('targetLineFriendSelect')?.value || 'AUTO_LINKED';
 
       if (!studentName || !teacherName) {
         alert('欠席生徒と空き講師を選択してください');
@@ -1854,12 +1974,13 @@
       const subject = selectedOpt?.dataset?.subject || '';
       const newScheduleId = `${date}_resched_${Date.now()}`;
 
-      await apiFetch('/api/schedules', {
+      const res = await apiFetch('/api/schedules', {
         method: 'POST',
         body: JSON.stringify({
           action: 'CONFIRM_RESCHEDULE',
           payload: {
             absenceId,
+            notifyAccountId,
             rescheduledEntry: {
               scheduleId: newScheduleId,
               yearMonth: date.slice(0, 7),
@@ -1877,21 +1998,14 @@
         }),
       });
 
-      if (lineUserId) {
-        await apiFetch('/api/line-push', {
-          method: 'POST',
-          body: JSON.stringify({
-            to: lineUserId,
-            messages: [{
-              type: 'text',
-              text: `【GRIT指導学院】振替授業確定のお知らせ\n生徒様：${studentName}\n振替日時：${date}（${timeSlot}）\n支部・科目：${branch} / ${subject}\n担当講師：${teacherName}`,
-            }],
-            meta: { type: 'reschedule', studentName, date },
-          }),
-        });
+      if (!res.ok) {
+        alert(res.error || '振替確定に失敗しました');
+        return;
       }
 
-      alert('振替を確定しました');
+      const deliveries = Array.isArray(res.lineDeliveries) ? res.lineDeliveries : [];
+      const names = deliveries.map((d) => d.name).filter(Boolean).join('、');
+      alert(`振替枠を確定し、LINE友だち登録先（${deliveries.length}件${names ? '：' + names : ''}）へ通知処理を実行しました`);
       await loadAllData();
     });
 
@@ -2060,6 +2174,7 @@
       if (res.ok && Array.isArray(res.accounts)) {
         state.accounts = res.accounts;
         renderAccountsTable();
+        populateLineFriendTargetDropdowns();
       }
       syncDeleteAccountFormOptions();
     }

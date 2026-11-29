@@ -99,10 +99,20 @@ export default async function handler(req, res) {
 
       const savedSchedules = await listDocs('lesson_schedules', { yearMonth });
       const monthSchedules = generateMonthFromFirstDay(yearMonth, templates, savedSchedules);
+
+      const now = new Date();
+      const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      let schedulesForUnsubCheck = monthSchedules;
+      if (yearMonth !== currentYm) {
+        const currentSaved = await listDocs('lesson_schedules', { yearMonth: currentYm });
+        const currentMonthSchedules = generateMonthFromFirstDay(currentYm, templates, currentSaved);
+        schedulesForUnsubCheck = [...currentMonthSchedules, ...monthSchedules];
+      }
+
       const absences = await listDocs('absence_requests');
       const unpaidList = await listDocs('unpaid_list');
       const reports = await listDocs('lesson_reports');
-      const unsubmittedReports = buildUnsubmittedReports(monthSchedules, reports, new Date());
+      const unsubmittedReports = buildUnsubmittedReports(schedulesForUnsubCheck, reports, now);
 
       return sendJson(res, 200, {
         ok: true,
@@ -273,17 +283,22 @@ export default async function handler(req, res) {
           return c === t || c.includes(t) || t.includes(c);
         };
 
+        const notifyAccountId = String(request?.notifyAccountId || 'AUTO_LINKED').trim();
         const linkedRecipients = accounts.filter((acc) => {
           if (acc.status === '無効') return false;
+          if (notifyAccountId && notifyAccountId !== 'AUTO_LINKED') {
+            return String(acc.id || acc.loginId) === notifyAccountId;
+          }
+          if (acc.lineFriendRegistered === false && !acc.lineUserId) return false;
           if (acc.role === 'hq') return true;
           if (acc.role === 'reception') {
             return !acc.branch || acc.branch === '全支部' || acc.branch === '本部' || acc.branch === brName;
           }
           if (acc.role === 'teacher') {
-            return matchesName(acc.linkedTeacherName || acc.name, tchName);
+            return matchesName(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
           }
           if (acc.role === 'student' || acc.role === 'parent') {
-            return matchesName(acc.linkedStudentName || acc.name, stuName);
+            return matchesName(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
           }
           return false;
         });
@@ -593,7 +608,7 @@ export default async function handler(req, res) {
       }
 
       if (action === 'CONFIRM_RESCHEDULE') {
-        const { absenceId, rescheduledEntry } = payload || {};
+        const { absenceId, rescheduledEntry, notifyAccountId = 'AUTO_LINKED' } = payload || {};
         if (absenceId) {
           await saveDoc('absence_requests', absenceId, {
             absenceId,
@@ -608,7 +623,69 @@ export default async function handler(req, res) {
             isCustomized: true,
           });
         }
-        return sendJson(res, 200, { ok: true });
+
+        const accounts = await listDocs('accounts');
+        const stuName = String(rescheduledEntry?.studentName || '').trim();
+        const tchName = String(rescheduledEntry?.teacherName || '').trim();
+        const matchesName = (candidate, target) => {
+          const c = String(candidate || '').trim();
+          const t = String(target || '').trim();
+          if (!c || !t) return false;
+          return c === t || c.includes(t) || t.includes(c);
+        };
+
+        const recipients = accounts.filter((acc) => {
+          if (acc.status === '無効') return false;
+          if (notifyAccountId && notifyAccountId !== 'AUTO_LINKED') {
+            return String(acc.id || acc.loginId) === String(notifyAccountId);
+          }
+          if (acc.lineFriendRegistered === false && !acc.lineUserId) return false;
+          if (acc.role === 'teacher') {
+            return matchesName(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName);
+          }
+          if (acc.role === 'student' || acc.role === 'parent') {
+            return matchesName(acc.linkedStudentName || acc.kanjiName || acc.name, stuName);
+          }
+          return false;
+        });
+
+        const msgText = [
+          '【GRIT指導学院】振替授業確定のお知らせ',
+          `生徒様：${stuName} 様`,
+          `振替日時：${rescheduledEntry?.date || ''} ${rescheduledEntry?.timeSlot || ''}`,
+          `支部：${rescheduledEntry?.branch || ''}`,
+          `担当講師：${tchName} 先生`,
+        ].join('\n');
+
+        const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+        const lineDeliveries = [];
+        for (const rec of recipients) {
+          const toId = String(rec.lineUserId || '').trim();
+          const logId = `line_res_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const status = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
+          if (toId && accessToken) {
+            await fetch('https://api.line.me/v2/bot/message/push', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+              },
+              body: JSON.stringify({ to: toId, messages: [{ type: 'text', text: msgText }] }),
+            });
+          }
+          await saveDoc('notification_logs', logId, {
+            to: toId || rec.loginId,
+            recipientName: rec.name,
+            recipientRole: rec.role,
+            messages: [{ type: 'text', text: msgText }],
+            meta: { type: 'reschedule_confirmed', scheduleId: rescheduledEntry?.scheduleId },
+            sentBy: auth.user.id,
+            status,
+          });
+          lineDeliveries.push({ accountId: rec.id || rec.loginId, name: rec.name, role: rec.role, status });
+        }
+
+        return sendJson(res, 200, { ok: true, lineDeliveries });
       }
 
       return sendJson(res, 400, { ok: false, error: '未対応のactionです' });
