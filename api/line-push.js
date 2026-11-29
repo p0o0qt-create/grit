@@ -77,16 +77,14 @@ export default async function handler(req, res) {
       }
     }
 
-    // Reception can only message accounts in their branch (unless HQ/all-branch)
-    if (
-      auth.user.role === 'reception' &&
-      auth.user.branch &&
-      auth.user.branch !== '全支部' &&
-      auth.user.branch !== '本部' &&
-      targetAccount.branch &&
-      targetAccount.branch !== auth.user.branch
-    ) {
-      return sendJson(res, 403, { ok: false, error: '他支部のアカウントへLINE通知を送信する権限がありません' });
+    // Reception can only message accounts in their branch (unless explicit all-branch)
++    if (auth.user.role === 'reception') {
++      const senderBr = String(auth.user.branch || '').trim();
++      const hasAllBr = Boolean(auth.user.allBranchesAccess) || senderBr === '全支部' || senderBr === '本部';
++      const targetBr = String(targetAccount.branch || '').trim();
++      if (!hasAllBr && (!senderBr || !targetBr || targetBr !== senderBr)) {
++        return sendJson(res, 403, { ok: false, error: '他支部のアカウントへLINE通知を送信する権限がありません' });
++      }
     }
 
     const resolvedTo = String(targetAccount.lineUserId || '').trim();

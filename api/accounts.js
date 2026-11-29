@@ -252,6 +252,13 @@ export default async function handler(req, res) {
         const password = String(acc.password || '').trim();
         const lineUserId = String(acc.lineUserId || '').trim();
         const lineFriendRegistered = acc.lineFriendRegistered !== undefined ? Boolean(acc.lineFriendRegistered) : true;
+       +const linkedStudentId = String(acc.linkedStudentId || '').trim();
++       const linkedStudentIds = Array.isArray(acc.linkedStudentIds)
++          ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
++          : linkedStudentId
++            ? [linkedStudentId]
++            : [];
++       const linkedTeacherId = String(acc.linkedTeacherId || '').trim(); 
         const linkedStudentName = String(acc.linkedStudentName || '').trim();
         const linkedTeacherName = String(acc.linkedTeacherName || '').trim();
 
@@ -267,16 +274,13 @@ export default async function handler(req, res) {
         if (role === 'hq' && auth.user.role !== 'hq') {
           return sendJson(res, 403, { ok: false, error: '最上役職「本部（hq）」のアカウント作成は本部権限のみ可能です' });
         }
-        if (
-          auth.user.role === 'reception' &&
-          auth.user.branch &&
-          auth.user.branch !== '全支部' &&
-          auth.user.branch !== '本部' &&
-          branch &&
-          branch !== auth.user.branch
-        ) {
-          return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
-        }
+        if (auth.user.role === 'reception') {
++          const recBr = String(auth.user.branch || '').trim();
++          const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
++          if (!hasAllBr && (!recBr || !branch || branch !== recBr)) {
++            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
++          }
+         }
 
         const effectivePassword =
           password ||

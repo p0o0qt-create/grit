@@ -78,11 +78,35 @@ function buildUnsubmittedReports(schedules, reports, now = new Date()) {
   return unsubmitted.sort((a, b) => a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot));
 }
 
-function isAllBranchReception(user) {
-  if (!user || user.role !== 'reception') return false;
-  const br = String(user.branch || '').trim();
-  return !br || br === '全支部' || br === '本部';
-}
+ function isAllBranchReception(user) {
+   if (!user || user.role !== 'reception') return false;
++  if (user.allBranchesAccess === true) return true;
+   const br = String(user.branch || '').trim();
++  return br === '全支部' || br === '本部';
++}
++
++function getStudentCandidateIds(user) {
++  const ids = new Set();
++  if (!user) return ids;
++  for (const v of [user.studentId, user.linkedStudentId]) {
++    if (v) ids.add(String(v).trim());
++  }
++  if (Array.isArray(user.linkedStudentIds)) {
++    for (const v of user.linkedStudentIds) {
++      if (v) ids.add(String(v).trim());
++    }
++  }
++  return ids;
++}
++
++function getTeacherCandidateIds(user) {
++  const ids = new Set();
++  if (!user) return ids;
++  for (const v of [user.teacherId, user.linkedTeacherId]) {
++    if (v) ids.add(String(v).trim());
++  }
++  return ids;
+ }
 
 function isBranchScoped(user, recordBranch) {
   if (!user) return false;
@@ -109,11 +133,11 @@ function isAssignedTeacher(user, lesson) {
   if (user.role !== 'teacher') return false;
   if (!isBranchScoped(user, lesson.branch)) return false;
 
-  const userTeacherId = String(user.teacherId || user.linkedTeacherId || '').trim();
-  const lessonTeacherId = String(lesson.teacherId || '').trim();
-  if (userTeacherId && lessonTeacherId) {
-    return userTeacherId === lessonTeacherId;
-  }
++  const candidateIds = getTeacherCandidateIds(user);
++  const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
++  if (candidateIds.size > 0 && lessonTeacherId) {
++    return candidateIds.has(lessonTeacherId);
+   }
 
   const candidateNames = [user.linkedTeacherName, user.kanjiName, user.name]
     .map((v) => String(v || '').trim())
