@@ -54,15 +54,15 @@ export default async function handler(req, res) {
           };
         });
     }
-+    if (auth.user.role === 'reception') {
-+      const recBr = String(auth.user.branch || '').trim();
-+      const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
-+      if (!hasAllBr) {
-+        if (!recBr) {
-+          return sendJson(res, 403, { ok: false, error: '担当支部が未設定のため銀行CSV取込を実行できません' });
-+        }
-+        targetBills = targetBills.filter((b) => String(b.branch || '').trim() === recBr);
-+      }
+    if (auth.user.role === 'reception') {
+      const recBr = String(auth.user.branch || '').trim();
+      const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
+      if (!hasAllBr) {
+        if (!recBr) {
+          return sendJson(res, 403, { ok: false, error: '担当支部が未設定のため銀行CSV取込を実行できません' });
+        }
+        targetBills = targetBills.filter((b) => String(b.branch || '').trim() === recBr);
+      }
     }
 
     const processedDocs = await listDocs('imported_payment_entries', { yearMonth }, { cacheTtlMs: 0 });

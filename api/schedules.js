@@ -78,35 +78,35 @@ function buildUnsubmittedReports(schedules, reports, now = new Date()) {
   return unsubmitted.sort((a, b) => a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot));
 }
 
- function isAllBranchReception(user) {
-   if (!user || user.role !== 'reception') return false;
-+  if (user.allBranchesAccess === true) return true;
-   const br = String(user.branch || '').trim();
-+  return br === '全支部' || br === '本部';
-+}
-+
-+function getStudentCandidateIds(user) {
-+  const ids = new Set();
-+  if (!user) return ids;
-+  for (const v of [user.studentId, user.linkedStudentId]) {
-+    if (v) ids.add(String(v).trim());
-+  }
-+  if (Array.isArray(user.linkedStudentIds)) {
-+    for (const v of user.linkedStudentIds) {
-+      if (v) ids.add(String(v).trim());
-+    }
-+  }
-+  return ids;
-+}
-+
-+function getTeacherCandidateIds(user) {
-+  const ids = new Set();
-+  if (!user) return ids;
-+  for (const v of [user.teacherId, user.linkedTeacherId]) {
-+    if (v) ids.add(String(v).trim());
-+  }
-+  return ids;
- }
+function isAllBranchReception(user) {
+  if (!user || user.role !== 'reception') return false;
+  if (user.allBranchesAccess === true) return true;
+  const br = String(user.branch || '').trim();
+  return br === '全支部' || br === '本部';
+}
+
+function getStudentCandidateIds(user) {
+  const ids = new Set();
+  if (!user) return ids;
+  for (const v of [user.studentId, user.linkedStudentId]) {
+    if (v) ids.add(String(v).trim());
+  }
+  if (Array.isArray(user.linkedStudentIds)) {
+    for (const v of user.linkedStudentIds) {
+      if (v) ids.add(String(v).trim());
+    }
+  }
+  return ids;
+}
+
+function getTeacherCandidateIds(user) {
+  const ids = new Set();
+  if (!user) return ids;
+  for (const v of [user.teacherId, user.linkedTeacherId]) {
+    if (v) ids.add(String(v).trim());
+  }
+  return ids;
+}
 
 function isBranchScoped(user, recordBranch) {
   if (!user) return false;
@@ -133,11 +133,11 @@ function isAssignedTeacher(user, lesson) {
   if (user.role !== 'teacher') return false;
   if (!isBranchScoped(user, lesson.branch)) return false;
 
-+  const candidateIds = getTeacherCandidateIds(user);
-+  const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
-+  if (candidateIds.size > 0 && lessonTeacherId) {
-+    return candidateIds.has(lessonTeacherId);
-   }
+  const candidateIds = getTeacherCandidateIds(user);
+  const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
+  if (candidateIds.size > 0 && lessonTeacherId) {
+    return candidateIds.has(lessonTeacherId);
+  }
 
   const candidateNames = [user.linkedTeacherName, user.kanjiName, user.name]
     .map((v) => String(v || '').trim())
@@ -828,7 +828,6 @@ export default async function handler(req, res) {
           for (const rec of recipients) {
             const toId = String(rec.lineUserId || '').trim();
             const logId = `line_rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-            const status = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
 
             let deliveryStatus = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
             let httpStatus = null;
@@ -864,7 +863,6 @@ export default async function handler(req, res) {
               name: rec.name,
               role: rec.role,
               status: deliveryStatus,
-              status,
             });
           }
         }
@@ -969,7 +967,6 @@ export default async function handler(req, res) {
           return sendJson(res, 403, { ok: false, error: '他支部の振替確定権限がありません' });
         }
 
-        // Prevent duplicate rescheduling of the same absence request atomically
         const nowIso = new Date().toISOString();
         const txResult = await runFirestoreTransaction(async (tx, db) => {
           if (tx && db) {
@@ -1093,7 +1090,6 @@ export default async function handler(req, res) {
         for (const rec of recipients) {
           const toId = String(rec.lineUserId || '').trim();
           const logId = `line_res_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          const status = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resDeliveryStatus = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resHttpStatus = null;
           let resBody = '';
