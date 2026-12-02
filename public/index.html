@@ -122,9 +122,11 @@
 <body>
   <header>
     <h1>GRIT指導学院 業務管理システム（Firestore永続化・LINE連携）</h1>
-    <div>
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       <span id="storageBadge" class="badge">DB: 確認中...</span>
       <span id="userBadge" class="badge">未ログイン</span>
+      <button type="button" id="headerChangePwBtn" class="secondary hidden" style="padding:4px 10px; font-size:0.8rem;">パスワード変更</button>
+      <button type="button" id="logoutBtn" class="danger hidden" style="padding:4px 10px; font-size:0.8rem;">ログアウト</button>
     </div>
   </header>
 
@@ -132,12 +134,45 @@
     <!-- Login Panel -->
     <section id="loginSection" class="card">
       <h2>ログイン</h2>
-      <div class="toolbar">
-        <label>ログインID<input type="text" id="loginIdInput" value="admin" /></label>
-        <label>パスワード<input type="password" id="passwordInput" value="grit2026" /></label>
-        <button class="primary" id="loginBtn">ログイン</button>
-      </div>
-      <p id="loginMsg" style="color:#c53030; font-size:0.86rem;"></p>
+      <form id="loginForm" autocomplete="on" onsubmit="return false;">
+        <div class="toolbar">
+          <label>ログインID
+            <input type="text" id="loginIdInput" name="username" autocomplete="username" placeholder="ログインIDを入力" required />
+          </label>
+          <label>パスワード
+            <input type="password" id="passwordInput" name="password" autocomplete="current-password" placeholder="パスワードを入力" required />
+          </label>
+          <label style="flex-direction:row; align-items:center; gap:5px; font-size:0.82rem; padding-bottom:6px;">
+            <input type="checkbox" id="toggleLoginPwShow" /> パスワードを表示
+          </label>
+          <button type="submit" class="primary" id="loginBtn">ログイン</button>
+        </div>
+      </form>
+      <p id="loginMsg" style="color:#c53030; font-size:0.86rem; margin:6px 0 0 0;"></p>
+    </section>
+
+    <!-- Forced / User Password Change Panel -->
+    <section id="forcePasswordChangeSection" class="card hidden" style="border:2px solid #dd6b20; background:#fffaf0;">
+      <h2 id="pwChangeTitle" style="margin-top:0; color:#9c4221;">パスワードの変更</h2>
+      <p id="pwChangeDesc" style="font-size:0.86rem; color:#4a5568; margin-top:0;">
+        セキュリティ保護のため、新しいパスワード（8文字以上・英字と数字を含む）を設定してください。変更完了後、既存の他端末セッションは自動的に無効化されます。
+      </p>
+      <form id="changePasswordForm" onsubmit="return false;">
+        <div class="toolbar">
+          <label>現在のパスワード
+            <input type="password" id="currentPwInput" autocomplete="current-password" placeholder="現在のパスワード" />
+          </label>
+          <label>新しいパスワード（8文字以上・英数字混在）
+            <input type="password" id="newPwInput" autocomplete="new-password" placeholder="新しいパスワード" />
+          </label>
+          <label>新しいパスワード（確認）
+            <input type="password" id="confirmNewPwInput" autocomplete="new-password" placeholder="もう一度入力" />
+          </label>
+          <button type="submit" class="primary" id="submitChangePwBtn">パスワードを変更して続行</button>
+          <button type="button" class="secondary hidden" id="cancelChangePwBtn">キャンセル</button>
+        </div>
+      </form>
+      <p id="pwChangeMsg" style="color:#c53030; font-size:0.86rem; margin:6px 0 0 0;"></p>
     </section>
 
     <!-- First-Time Registration Panel (Shown on initial screen before login) -->
@@ -534,7 +569,7 @@
       <!-- Tab 6: Role & Account Registration -->
       <div id="tab-roles" class="tab-panel card">
         <h2 style="margin-top:0;">新規役職・アカウント登録（本部・受付・講師・生徒・保護者）</h2>
-        <p style="font-size:0.86rem;">各役職のログインアカウントを発行・管理できます。パスワード未入力時は初期パスワード <code>grit2026</code> が設定されます。</p>
+        <p style="font-size:0.86rem;">各役職のログインアカウントを発行・管理できます。初回ログイン時にはパスワード変更が必須となります。</p>
 
         <div class="card" style="background:#f8fafc; margin-bottom:14px; display:block !important;">
           <h3 style="margin-top:0; font-size:0.98rem;">新規アカウント登録</h3>
@@ -944,6 +979,14 @@ function escapeHtml(v) {
             error: `サーバー応答の解析に失敗しました（HTTP ${res.status}）`,
           };
         }
+        if (res.status === 401 && authToken && !url.includes('/api/login')) {
+          handleSessionExpired(data.error || 'セッションの有効期限が切れました。再度ログインしてください。');
+          return { ...data, ok: false, status: 401, error: data.error || '再ログインが必要です' };
+        }
+        if (res.status === 403 && data.code === 'PASSWORD_CHANGE_REQUIRED' && authToken) {
+          openPasswordChangeScreen(true);
+          return { ...data, ok: false, status: 403 };
+        }
         if (!res.ok && data.ok === undefined) {
           return { ...data, ok: false, status: res.status, error: data.error || `HTTP ${res.status} エラー` };
         }
@@ -980,36 +1023,236 @@ function escapeHtml(v) {
       });
     });
 
-    // Login
-    document.getElementById('loginBtn').addEventListener('click', async () => {
-      const loginId = document.getElementById('loginIdInput').value.trim();
-      const password = document.getElementById('passwordInput').value;
-      const data = await apiFetch('/api/login', {
-        method: 'POST',
-        body: JSON.stringify({ loginId, password }),
-      });
-      if (!data.ok) {
-        document.getElementById('loginMsg').textContent = data.error || 'ログイン失敗';
+    const SESSION_STORAGE_KEY = 'grit_session_v1';
+    let lastLoginPasswordCache = '';
+
+    function saveSessionToStorage(token, account, storageType = '') {
+      try {
+        sessionStorage.setItem(
+          SESSION_STORAGE_KEY,
+          JSON.stringify({ token, account, storage: storageType, savedAt: Date.now() })
+        );
+      } catch {
+        // ignore storage quota/private mode errors
+      }
+    }
+
+    function clearSessionFromStorage() {
+      try {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+
+    function resetToLoggedOutView(noticeMessage = '') {
+      authToken = '';
+      currentUser = null;
+      lastLoginPasswordCache = '';
+      clearSessionFromStorage();
+
+      document.getElementById('userBadge').textContent = '未ログイン';
+      document.getElementById('logoutBtn')?.classList.add('hidden');
+      document.getElementById('headerChangePwBtn')?.classList.add('hidden');
+      document.getElementById('workspaceSection')?.classList.add('hidden');
+      document.getElementById('rolePortalSection')?.classList.add('hidden');
+      document.getElementById('forcePasswordChangeSection')?.classList.add('hidden');
+      document.getElementById('loginSection')?.classList.remove('hidden');
+      document.getElementById('firstTimeRegistrationSection')?.classList.remove('hidden');
+
+      const pwInp = document.getElementById('passwordInput');
+      if (pwInp) pwInp.value = '';
+      const msgEl = document.getElementById('loginMsg');
+      if (msgEl) {
+        msgEl.style.color = '#c53030';
+        msgEl.textContent = noticeMessage;
+      }
+    }
+
+    function handleSessionExpired(message) {
+      resetToLoggedOutView(message || 'セッションが無効になりました。再度ログインしてください。');
+    }
+
+    function openPasswordChangeScreen(forced = false) {
+      document.getElementById('loginSection')?.classList.add('hidden');
+      document.getElementById('firstTimeRegistrationSection')?.classList.add('hidden');
+      document.getElementById('workspaceSection')?.classList.add('hidden');
+      document.getElementById('rolePortalSection')?.classList.add('hidden');
+      document.getElementById('forcePasswordChangeSection')?.classList.remove('hidden');
+
+      const titleEl = document.getElementById('pwChangeTitle');
+      const descEl = document.getElementById('pwChangeDesc');
+      const cancelBtn = document.getElementById('cancelChangePwBtn');
+      const curPwEl = document.getElementById('currentPwInput');
+      const msgEl = document.getElementById('pwChangeMsg');
+
+      if (msgEl) msgEl.textContent = '';
+      if (curPwEl && lastLoginPasswordCache && !curPwEl.value) {
+        curPwEl.value = lastLoginPasswordCache;
+      }
+      if (forced) {
+        if (titleEl) titleEl.textContent = '【初回・セキュリティ必須】新しいパスワードの設定';
+        if (descEl) {
+          descEl.textContent =
+            '初回ログインまたは管理者によるパスワードリセット後のため、新しいパスワード（8文字以上・英字と数字を含む）を設定するまで業務画面へ進めません。';
+        }
+        cancelBtn?.classList.add('hidden');
+      } else {
+        if (titleEl) titleEl.textContent = 'パスワードの変更';
+        if (descEl) {
+          descEl.textContent =
+            '新しいパスワード（8文字以上・英字と数字を含む）を入力してください。変更後は他の端末のセッションが無効化されます。';
+        }
+        cancelBtn?.classList.remove('hidden');
+      }
+    }
+
+    async function activateAuthenticatedWorkspace(account, storageType = '') {
+      if (storageType) {
+        document.getElementById('storageBadge').textContent = `DB: ${storageType}`;
+      }
+      document.getElementById('userBadge').textContent = `${account.name} (${account.role})`;
+      document.getElementById('logoutBtn')?.classList.remove('hidden');
+      document.getElementById('headerChangePwBtn')?.classList.remove('hidden');
+      document.getElementById('loginSection')?.classList.add('hidden');
+      document.getElementById('firstTimeRegistrationSection')?.classList.add('hidden');
+
+      if (account.mustChangePassword) {
+        openPasswordChangeScreen(true);
         return;
       }
-      authToken = data.token;
-      currentUser = data.account;
-      document.getElementById('storageBadge').textContent = `DB: ${data.storage}`;
-      document.getElementById('userBadge').textContent = `${data.account.name} (${data.account.role})`;
-      document.getElementById('loginSection').classList.add('hidden');
-      document.getElementById('firstTimeRegistrationSection')?.classList.add('hidden');
-      document.getElementById('firstTimeRegistrationSection')?.classList.add('hidden');
-      const role = data.account.role || 'hq';
+
+      document.getElementById('forcePasswordChangeSection')?.classList.add('hidden');
+      const role = account.role || 'hq';
       if (['student', 'parent', 'teacher'].includes(role)) {
-        document.getElementById('workspaceSection').classList.add('hidden');
-        document.getElementById('rolePortalSection').classList.remove('hidden');
+        document.getElementById('workspaceSection')?.classList.add('hidden');
+        document.getElementById('rolePortalSection')?.classList.remove('hidden');
         await loadRolePortalData();
       } else {
-        document.getElementById('rolePortalSection').classList.add('hidden');
-        document.getElementById('workspaceSection').classList.remove('hidden');
+        document.getElementById('rolePortalSection')?.classList.add('hidden');
+        document.getElementById('workspaceSection')?.classList.remove('hidden');
         await loadAllData();
       }
+    }
+
+    document.getElementById('toggleLoginPwShow')?.addEventListener('change', (e) => {
+      const pwInp = document.getElementById('passwordInput');
+      if (pwInp) pwInp.type = e.target.checked ? 'text' : 'password';
     });
+
+    document.getElementById('logoutBtn')?.addEventListener('click', () => {
+      resetToLoggedOutView('ログアウトしました。');
+      const msgEl = document.getElementById('loginMsg');
+      if (msgEl) msgEl.style.color = '#2f855a';
+    });
+
+    document.getElementById('headerChangePwBtn')?.addEventListener('click', () => {
+      openPasswordChangeScreen(Boolean(currentUser?.mustChangePassword));
+    });
+
+    document.getElementById('cancelChangePwBtn')?.addEventListener('click', async () => {
+      if (currentUser && !currentUser.mustChangePassword) {
+        await activateAuthenticatedWorkspace(currentUser);
+      }
+    });
+
+    document.getElementById('changePasswordForm')?.addEventListener('submit', async () => {
+      const currentPassword = document.getElementById('currentPwInput')?.value || '';
+      const newPassword = document.getElementById('newPwInput')?.value || '';
+      const confirmPw = document.getElementById('confirmNewPwInput')?.value || '';
+      const msgEl = document.getElementById('pwChangeMsg');
+
+      if (!currentPassword || !newPassword) {
+        if (msgEl) msgEl.textContent = '現在のパスワードと新しいパスワードを入力してください。';
+        return;
+      }
+      if (newPassword !== confirmPw) {
+        if (msgEl) msgEl.textContent = '新しいパスワード（確認）が一致しません。';
+        return;
+      }
+
+      const submitBtn = document.getElementById('submitChangePwBtn');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await apiFetch('/api/accounts', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'CHANGE_PASSWORD',
+            payload: { currentPassword, newPassword },
+          }),
+        });
+        if (!res.ok) {
+          if (msgEl) msgEl.textContent = res.error || 'パスワード変更に失敗しました';
+          return;
+        }
+        authToken = res.token;
+        currentUser = { ...res.account, mustChangePassword: false };
+        lastLoginPasswordCache = '';
+        document.getElementById('currentPwInput').value = '';
+        document.getElementById('newPwInput').value = '';
+        document.getElementById('confirmNewPwInput').value = '';
+        saveSessionToStorage(authToken, currentUser);
+        alert('パスワードを変更しました。');
+        await activateAuthenticatedWorkspace(currentUser);
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    // Login
+    document.getElementById('loginForm')?.addEventListener('submit', async () => {
+      const loginId = document.getElementById('loginIdInput').value.trim();
+      const password = document.getElementById('passwordInput').value;
+      const msgEl = document.getElementById('loginMsg');
+      if (!loginId || !password) {
+        if (msgEl) {
+          msgEl.style.color = '#c53030';
+          msgEl.textContent = 'ログインIDとパスワードを入力してください';
+        }
+        return;
+      }
+      const loginBtn = document.getElementById('loginBtn');
+      if (loginBtn) loginBtn.disabled = true;
+      if (msgEl) msgEl.textContent = '';
+
+      try {
+        const data = await apiFetch('/api/login', {
+          method: 'POST',
+          body: JSON.stringify({ loginId, password }),
+        });
+        if (!data.ok) {
+          if (msgEl) {
+            msgEl.style.color = '#c53030';
+            msgEl.textContent = data.error || 'ログイン失敗';
+          }
+          return;
+        }
+        authToken = data.token;
+        currentUser = { ...data.account, mustChangePassword: Boolean(data.mustChangePassword) };
+        lastLoginPasswordCache = data.mustChangePassword ? password : '';
+        document.getElementById('passwordInput').value = '';
+        saveSessionToStorage(authToken, currentUser, data.storage || '');
+        await activateAuthenticatedWorkspace(currentUser, data.storage || '');
+      } finally {
+        if (loginBtn) loginBtn.disabled = false;
+      }
+    });
+
+    // Restore active tab session if available
+    (async () => {
+      try {
+        const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed?.token && parsed?.account) {
+          authToken = parsed.token;
+          currentUser = parsed.account;
+          await activateAuthenticatedWorkspace(currentUser, parsed.storage || '');
+        }
+      } catch {
+        clearSessionFromStorage();
+      }
+    })();
 
     async function loadAllData() {
       const ym = document.getElementById('targetYearMonth').value || '2026-11';

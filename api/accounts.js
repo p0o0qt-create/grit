@@ -180,6 +180,11 @@ export default async function handler(req, res) {
         role: updated.role || 'student',
         branch: updated.branch || '',
         lineFriendRegistered: Boolean(updated.lineFriendRegistered ?? true),
+        linkedStudentId:
+          updated.linkedStudentId ||
+          (Array.isArray(updated.linkedStudentIds) ? updated.linkedStudentIds[0] || '' : ''),
+        linkedStudentIds: Array.isArray(updated.linkedStudentIds) ? updated.linkedStudentIds : [],
+        linkedTeacherId: updated.linkedTeacherId || '',
         linkedStudentName: updated.linkedStudentName || '',
         linkedTeacherName: updated.linkedTeacherName || '',
         mustChangePassword: false,
