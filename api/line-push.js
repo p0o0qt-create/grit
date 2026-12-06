@@ -60,12 +60,28 @@ export default async function handler(req, res) {
       return sendJson(res, 403, { ok: false, error: '無効化されたアカウントには通知送信できません' });
     }
 
-    // Teacher can only message linked students/parents or self
+    // Teacher can only message linked students/parents or self (ID match first, then name fallback)
     if (auth.user.role === 'teacher') {
+      const senderTeacherIds = new Set(
+        [auth.user.linkedTeacherId, auth.user.id, auth.user.loginId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      );
+      const targetTeacherIds = new Set(
+        [targetAccount.linkedTeacherId, targetAccount.id, targetAccount.loginId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      );
+      const idMatched = [...senderTeacherIds].some((tid) => targetTeacherIds.has(tid));
+      const hasExplicitTargetTeacherId = Boolean(String(targetAccount.linkedTeacherId || '').trim());
+      const nameMatched =
+        !hasExplicitTargetTeacherId &&
+        ['student', 'parent'].includes(targetAccount.role) &&
+        namesMatch(targetAccount.linkedTeacherName, auth.user.linkedTeacherName || auth.user.name);
       const allowed =
         String(targetAccount.id) === String(auth.user.id) ||
-        (['student', 'parent'].includes(targetAccount.role) &&
-          namesMatch(targetAccount.linkedTeacherName, auth.user.linkedTeacherName || auth.user.name));
+        idMatched ||
+        nameMatched;
       if (!allowed) {
         await writeAuditLog({
           action: 'LINE_PUSH_FORBIDDEN',

@@ -1,3 +1,5 @@
+import { normalizeNameKey } from '../lib/name-utils.js';
+export { normalizeNameKey } from '../lib/name-utils.js';
 import crypto from 'node:crypto';
 import { getApps, initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -385,55 +387,44 @@ export async function revokeUserSessions(userId, reason = 'account_state_changed
   const uid = String(userId || '').trim();
   if (!uid) return;
   const revokedAt = new Date().toISOString();
-  const doc = {
-    userId: uid,
-    revokedAt,
-    revokedAtMs: Date.now(),
-    reason,
-  };
-  getMemoryStore('revoked_sessions').set(uid, doc);
+  const doc = { userId: uid, revokedAt, revokedAtMs: Date.now(), reason };
   const db = getFirestoreDb();
   if (db) {
-    try {
-      await db.collection('revoked_sessions').doc(uid).set(doc, { merge: true });
-      invalidateCollectionCache('revoked_sessions');
-    } catch (err) {
-      console.error('Failed to persist session revocation:', err?.message || err);
-    }
+    // Persist first; never report successful revocation when durable storage failed.
+    await db.collection('revoked_sessions').doc(uid).set(doc, { merge: true });
+    invalidateCollectionCache('revoked_sessions');
+  } else if (isProductionEnv() && !allowMemoryFallbackInProd()) {
+    throw new Error('本番環境でセッション失効情報を保存できません（Firestoreが未設定です）');
   }
+  getMemoryStore('revoked_sessions').set(uid, doc);
 }
 
 export async function isSessionRevoked(user) {
   if (!user?.id) return false;
   const uid = String(user.id).trim();
-  let rev = getMemoryStore('revoked_sessions').get(uid) || null;
+  let rev = null;
   const db = getFirestoreDb();
-  if (db && !rev) {
-    try {
-      const snap = await db.collection('revoked_sessions').doc(uid).get();
-      if (snap.exists) {
-        rev = snap.data() || null;
-        if (rev) getMemoryStore('revoked_sessions').set(uid, rev);
-      }
-    } catch {
-      // ignore transient read error and continue checking account status
+  if (db) {
+    // Authentication must fail closed if the revocation state cannot be verified.
+    const snap = await db.collection('revoked_sessions').doc(uid).get();
+    if (snap.exists) rev = snap.data() || null;
+    if (rev) getMemoryStore('revoked_sessions').set(uid, rev);
+  } else {
+    if (isProductionEnv() && !allowMemoryFallbackInProd()) {
+      throw new Error('本番環境でセッション状態を確認できません（Firestoreが未設定です）');
     }
+    rev = getMemoryStore('revoked_sessions').get(uid) || null;
   }
   if (rev?.revokedAtMs && user.iat) {
     const revSec = Math.floor(Number(rev.revokedAtMs) / 1000);
     if (Number(user.iat) <= revSec) return true;
   }
-  try {
-    const liveAcc = await getDocById('accounts', uid);
-    if (liveAcc) {
-      if (liveAcc.status === '無効' || liveAcc.status === '承認待ち') return true;
-      if (liveAcc.passwordChangedAt && user.iat) {
-        const pwSec = Math.floor(new Date(liveAcc.passwordChangedAt).getTime() / 1000);
-        if (Number.isFinite(pwSec) && Number(user.iat) < pwSec) return true;
-      }
-    }
-  } catch {
-    // ignore if store unavailable
+  const liveAcc = await getDocById('accounts', uid);
+  if (!liveAcc) return true;
+  if (liveAcc.status === '無効' || liveAcc.status === '承認待ち') return true;
+  if (liveAcc.passwordChangedAt && user.iat) {
+    const pwSec = Math.floor(new Date(liveAcc.passwordChangedAt).getTime() / 1000);
+    if (Number.isFinite(pwSec) && Number(user.iat) < pwSec) return true;
   }
   return false;
 }
@@ -553,14 +544,6 @@ export async function clearLoginFailures(key) {
       // ignore cleanup error
     }
   }
-}
-
-export function normalizeNameKey(rawName) {
-  return String(rawName || '')
-    .replace(/（.*?）|\(.*?\)/g, '')
-    .replace(/[\s　]+/g, '')
-    .trim()
-    .toLowerCase();
 }
 
 export function namesMatch(a, b) {

@@ -7,13 +7,13 @@ export default async function handler(req, res) {
     const templates = await listDocs('monthly_templates');
     return sendJson(res, 200, {
       ok: true,
-      version: 'v35',
+      version: 'v43',
       storage: firestore ? 'firestore' : (isProductionEnv() ? 'unconfigured-error' : 'memory-fallback'),
       accountCount: accounts.length,
       templateCount: templates.length,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, version: 'v35', error: err.message });
+    return sendJson(res, 500, { ok: false, version: 'v43', error: err.message });
   }
 }

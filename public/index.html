@@ -155,14 +155,14 @@
     <section id="forcePasswordChangeSection" class="card hidden" style="border:2px solid #dd6b20; background:#fffaf0;">
       <h2 id="pwChangeTitle" style="margin-top:0; color:#9c4221;">パスワードの変更</h2>
       <p id="pwChangeDesc" style="font-size:0.86rem; color:#4a5568; margin-top:0;">
-        セキュリティ保護のため、新しいパスワード（8文字以上・英字と数字を含む）を設定してください。変更完了後、既存の他端末セッションは自動的に無効化されます。
+        セキュリティ保護のため、新しいパスワード（10文字以上・英字と数字を含む）を設定してください。変更完了後、既存の他端末セッションは自動的に無効化されます。
       </p>
       <form id="changePasswordForm" onsubmit="return false;">
         <div class="toolbar">
           <label>現在のパスワード
             <input type="password" id="currentPwInput" autocomplete="current-password" placeholder="現在のパスワード" />
           </label>
-          <label>新しいパスワード（8文字以上・英数字混在）
+          <label>新しいパスワード（10文字以上・英数字混在）
             <input type="password" id="newPwInput" autocomplete="new-password" placeholder="新しいパスワード" />
           </label>
           <label>新しいパスワード（確認）
@@ -1094,14 +1094,14 @@ function escapeHtml(v) {
         if (titleEl) titleEl.textContent = '【初回・セキュリティ必須】新しいパスワードの設定';
         if (descEl) {
           descEl.textContent =
-            '初回ログインまたは管理者によるパスワードリセット後のため、新しいパスワード（8文字以上・英字と数字を含む）を設定するまで業務画面へ進めません。';
+            '初回ログインまたは管理者によるパスワードリセット後のため、新しいパスワード（10文字以上・英字と数字を含む）を設定するまで業務画面へ進めません。';
         }
         cancelBtn?.classList.add('hidden');
       } else {
         if (titleEl) titleEl.textContent = 'パスワードの変更';
         if (descEl) {
           descEl.textContent =
-            '新しいパスワード（8文字以上・英字と数字を含む）を入力してください。変更後は他の端末のセッションが無効化されます。';
+            '新しいパスワード（10文字以上・英字と数字を含む）を入力してください。変更後は他の端末のセッションが無効化されます。';
         }
         cancelBtn?.classList.remove('hidden');
       }

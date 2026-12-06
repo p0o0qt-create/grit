@@ -223,13 +223,16 @@ export default async function handler(req, res) {
       }
 
       const docs = await listDocs('accounts');
+      const recBranch = String(auth.user.branch || '').trim();
+      const hasAllBranchScope = Boolean(auth.user.allBranchesAccess) || recBranch === '全支部';
+      if (auth.user.role === 'reception' && !hasAllBranchScope && !recBranch) {
+        return sendJson(res, 403, { ok: false, error: '担当支部が未設定の受付アカウントはアカウント一覧を参照できません' });
+      }
+
       const filteredDocs =
-        auth.user.role === 'hq'
+        auth.user.role === 'hq' || hasAllBranchScope
           ? docs
-          : docs.filter((acc) => {
-              if (!auth.user.branch || auth.user.branch === '全支部' || auth.user.branch === '本部') return true;
-              return !acc.branch || acc.branch === auth.user.branch;
-            });
+          : docs.filter((acc) => String(acc.branch || '').trim() === recBranch);
 
       const safeList = filteredDocs.map((acc) => sanitizeAccountForClient(acc, auth.user.role));
       return sendJson(res, 200, {
@@ -281,7 +284,7 @@ export default async function handler(req, res) {
         }
         if (auth.user.role === 'reception') {
          const recBr = String(auth.user.branch || '').trim();
-         const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部' || recBr === '本部';
+         const hasAllBr = Boolean(auth.user.allBranchesAccess) || recBr === '全支部';
          if (!hasAllBr && (!recBr || !branch || branch !== recBr)) {
            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント作成権限がありません' });
          }
@@ -315,6 +318,9 @@ export default async function handler(req, res) {
           lineUserId,
           lineFriendRegistered,
           lineNotificationMode: 'line_friend',
+          linkedStudentId: linkedStudentId || linkedStudentIds[0] || '',
+          linkedStudentIds,
+          linkedTeacherId,
           linkedStudentName,
           linkedTeacherName,
           passwordHash: hashPassword(effectivePassword),
@@ -363,7 +369,7 @@ export default async function handler(req, res) {
 
         if (auth.user.role === 'reception') {
           const recBranch = String(auth.user.branch || '').trim();
-          const hasAllBranchScope = !recBranch || recBranch === '全支部' || recBranch === '本部';
+          const hasAllBranchScope = Boolean(auth.user.allBranchesAccess) || recBranch === '全支部';
           if (!hasAllBranchScope && (currentBranch !== recBranch || nextBranch !== recBranch)) {
             return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウント更新や支部変更はできません' });
           }
@@ -382,6 +388,13 @@ export default async function handler(req, res) {
             acc.lineFriendRegistered !== undefined
               ? Boolean(acc.lineFriendRegistered)
               : (current.lineFriendRegistered ?? true),
+          linkedStudentId:
+            acc.linkedStudentId !== undefined ? String(acc.linkedStudentId).trim() : (current.linkedStudentId || ''),
+          linkedStudentIds: Array.isArray(acc.linkedStudentIds)
+            ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
+            : (Array.isArray(current.linkedStudentIds) ? current.linkedStudentIds : []),
+          linkedTeacherId:
+            acc.linkedTeacherId !== undefined ? String(acc.linkedTeacherId).trim() : (current.linkedTeacherId || ''),
           linkedStudentName:
             acc.linkedStudentName !== undefined ? String(acc.linkedStudentName).trim() : (current.linkedStudentName || ''),
           linkedTeacherName:
@@ -457,11 +470,29 @@ export default async function handler(req, res) {
         if (targetAcc?.role === 'hq' && auth.user.role !== 'hq') {
           return sendJson(res, 403, { ok: false, error: '本部アカウントの削除は本部権限のみ可能です' });
         }
+        if (auth.user.role === 'reception') {
+          const receptionBranch = String(auth.user.branch || '').trim();
+          const hasAllBranchScope = Boolean(auth.user.allBranchesAccess) || receptionBranch === '全支部';
+          const targetBranch = String(targetAcc?.branch || '').trim();
+          if (!hasAllBranchScope && (!receptionBranch || !targetAcc || targetBranch !== receptionBranch)) {
+            return sendJson(res, 403, { ok: false, error: '自担当支部以外のアカウントは削除できません' });
+          }
+          if (targetAcc?.role === 'reception') {
+            return sendJson(res, 403, { ok: false, error: '受付アカウントの削除は本部権限のみ可能です' });
+          }
+        }
 
         const docIdsToDelete = new Set([targetId]);
         for (const m of matchedDocs) {
           if (m?.id) docIdsToDelete.add(String(m.id));
           if (m?.loginId) docIdsToDelete.add(String(m.loginId));
+        }
+
+        // Persist revocation before deleting account documents; if this fails, deletion is aborted.
+        for (const did of docIdsToDelete) {
+          if (did && did !== 'admin' && did !== auth.user.id) {
+            await revokeUserSessions(did, 'account_deleted');
+          }
         }
 
         const deletedIds = [];
@@ -507,11 +538,6 @@ export default async function handler(req, res) {
               status: targetAcc.status || '',
             }
           : null;
-
-        for (const did of deletedIds) {
-          await revokeUserSessions(did, 'account_deleted');
-        }
-        await revokeUserSessions(targetId, 'account_deleted');
 
         return sendJson(res, 200, {
           ok: true,
