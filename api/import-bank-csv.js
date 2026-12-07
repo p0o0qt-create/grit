@@ -22,14 +22,16 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { csvText, yearMonth = '2026-12', reason = '銀行CSV入金取込', previewOnly = false } = req.body || {};
+    const currentDate = new Date();
+    const defaultYearMonth = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+    const { csvText, yearMonth = defaultYearMonth, reason = '銀行CSV入金取込', previewOnly = false } = req.body || {};
     if (!csvText || typeof csvText !== 'string') {
       return sendJson(res, 400, { ok: false, error: 'CSVテキストが空です' });
     }
     if (Buffer.byteLength(csvText, 'utf8') > MAX_CSV_BYTES) {
       return sendJson(res, 400, { ok: false, error: 'CSVファイルサイズが上限（2MB）を超えています' });
     }
-    if (!/^\d{4}-\d{2}$/.test(String(yearMonth))) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(yearMonth))) {
       return sendJson(res, 400, { ok: false, error: 'yearMonthはYYYY-MM形式で指定してください' });
     }
 

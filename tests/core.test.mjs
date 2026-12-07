@@ -6,7 +6,7 @@ import {
   validateTeacherAvailability,
   getRequiredTravelBufferMinutes,
 } from '../lib/schedule-engine.js';
-import { parseBankCsv, buildUnpaidListFromCsv } from '../lib/billing-csv.js';
+import { parseBankCsv, buildUnpaidListFromCsv, computePaymentEntryId } from '../lib/billing-csv.js';
 
 test('schedule engine detects branch travel buffer and online distinction', () => {
   assert.equal(getRequiredTravelBufferMinutes('亀岡', '長岡京', 'in_person', 'in_person'), 45);
@@ -121,4 +121,37 @@ test('month schedule generates from day 1 to month end', () => {
   ]);
   assert.ok(entries.length >= 4);
   assert.equal(entries[0].date.startsWith('2026-12-'), true);
+});
+
+
+test('schedule month generator handles leap years and rejects invalid month strings', () => {
+  const feb = generateMonthFromFirstDay('2028-02', [
+    { assignmentId: 'leap', dayOfWeek: '火曜日', branch: '亀岡', timeSlot: '17:00-18:20', teacherName: '講師', studentName: '生徒', subject: '数学' },
+  ]);
+  assert.ok(feb.some((row) => row.date === '2028-02-29'));
+  assert.deepEqual(generateMonthFromFirstDay('2028-13', []), []);
+  assert.deepEqual(generateMonthFromFirstDay('2028-2', []), []);
+  assert.deepEqual(generateMonthFromFirstDay('1899-12', []), []);
+});
+
+test('bank CSV rejects duplicate headers and enforces row limit', () => {
+  assert.throws(() => parseBankCsv('取引番号,取引番号\nTX-1,TX-2'), /重複した列名/);
+  assert.throws(() => parseBankCsv('A\n1\n2', { maxRows: 1 }), /上限/);
+});
+
+test('payment entry IDs remain stable for explicit transaction IDs', () => {
+  const row = { '取引番号': 'BANK-0001', '入金額': '1000', rowIndex: 2 };
+  assert.equal(computePaymentEntryId(row, '2026-12'), computePaymentEntryId({ ...row, rowIndex: 9 }, '2026-12'));
+});
+
+test('ambiguous same-name billing matches are not auto-applied', () => {
+  const rows = parseBankCsv('取引番号,生徒名,入金額,結果\nTX-AMB,佐藤 花子,4000,成功');
+  const bills = [
+    { billingId: 'b1', yearMonth: '2026-12', studentId: 's1', studentName: '佐藤 花子', billedAmount: 4000, paidAmount: 0 },
+    { billingId: 'b2', yearMonth: '2026-12', studentId: 's2', studentName: '佐藤 花子', billedAmount: 4000, paidAmount: 0 },
+  ];
+  const result = buildUnpaidListFromCsv(rows, bills, { yearMonth: '2026-12' });
+  assert.equal(result.unmatchedRows.length, 1);
+  assert.equal(result.appliedPaymentIds.length, 0);
+  assert.ok(result.reconciledBilling.every((bill) => bill.paidAmount === 0));
 });

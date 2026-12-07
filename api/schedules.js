@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   getDocById,
   listDocs,
@@ -14,171 +12,21 @@ import {
   sendJson,
   writeAuditLog,
   getClientIp,
-  namesMatch,
 } from './_utils.js';
 import {
   generateMonthFromFirstDay,
   sortMonthSchedule,
   validateScheduleConflicts,
 } from '../lib/schedule-engine.js';
-
-function loadJsonSeed(relPath) {
-  try {
-    const full = path.join(process.cwd(), relPath);
-    return JSON.parse(fs.readFileSync(full, 'utf8'));
-  } catch {
-    return [];
-  }
-}
-
-function getLessonEndDateTime(dateStr, timeSlotStr) {
-  const m = String(timeSlotStr || '').match(/(\d{1,2}):(\d{2})\s*[-〜～]\s*(\d{1,2}):(\d{2})/);
-  const endHour = m ? String(m[3]).padStart(2, '0') : '21';
-  const endMin = m ? String(m[4]).padStart(2, '0') : '20';
-  return new Date(`${dateStr}T${endHour}:${endMin}:00+09:00`);
-}
-
-function buildUnsubmittedReports(schedules, reports, now = new Date(), dismissedList = []) {
-  const submittedKeySet = new Set(
-    (reports || []).map((r) => `${r.scheduleId || ''}::${String(r.studentName || '').trim()}`)
-  );
-  const submittedDateSlotStuSet = new Set(
-    (reports || []).map((r) => `${r.date || ''}::${r.timeSlot || ''}::${String(r.studentName || '').trim()}`)
-  );
-  const dismissedKeySet = new Set();
-  for (const d of dismissedList || []) {
-    const stu = String(d.studentName || '').trim();
-    if (d.scheduleId && stu) dismissedKeySet.add(`${d.scheduleId}::${stu}`);
-    if (d.date && d.timeSlot && stu) dismissedKeySet.add(`${d.date}::${d.timeSlot}::${stu}`);
-    if (d.dismissKey) dismissedKeySet.add(String(d.dismissKey));
-  }
-  const unsubmitted = [];
-
-  for (const s of schedules || []) {
-    if (s.isVacant || !s.studentName || s.status === 'absent') continue;
-    const stuTrim = String(s.studentName).trim();
-    const key1 = `${s.scheduleId}::${stuTrim}`;
-    const key2 = `${s.date || ''}::${s.timeSlot || ''}::${stuTrim}`;
-    if (
-      submittedKeySet.has(key1) ||
-      submittedDateSlotStuSet.has(key2) ||
-      dismissedKeySet.has(key1) ||
-      dismissedKeySet.has(key2)
-    ) continue;
-
-    const endDt = getLessonEndDateTime(s.date, s.timeSlot);
-    if (Number.isNaN(endDt.getTime())) continue;
-    const deadlineDt = new Date(endDt.getTime() + 24 * 60 * 60 * 1000);
-
-    if (now.getTime() > deadlineDt.getTime()) {
-      const overdueHours = Math.floor((now.getTime() - deadlineDt.getTime()) / (60 * 60 * 1000));
-      unsubmitted.push({
-        scheduleId: s.scheduleId,
-        date: s.date,
-        dayOfWeek: s.dayOfWeek || '',
-        timeSlot: s.timeSlot || '',
-        branch: s.branch || '',
-        teacherName: s.teacherName || '未割当',
-        studentName: stuTrim,
-        subject: s.subject || '',
-        lessonEndAt: endDt.toISOString(),
-        deadlineAt: deadlineDt.toISOString(),
-        overdueHours,
-      });
-    }
-  }
-  return unsubmitted.sort((a, b) => a.date.localeCompare(b.date) || a.timeSlot.localeCompare(b.timeSlot));
-}
-
- function isAllBranchReception(user) {
-   if (!user || user.role !== 'reception') return false;
- if (user.allBranchesAccess === true) return true;
-   const br = String(user.branch || '').trim();
- return br === '全支部' || br === '本部';
-}
-
-function getStudentCandidateIds(user) {
- const ids = new Set();
- if (!user) return ids;
- for (const v of [user.studentId, user.linkedStudentId]) {
-   if (v) ids.add(String(v).trim());
- }
- if (Array.isArray(user.linkedStudentIds)) {
-   for (const v of user.linkedStudentIds) {
-     if (v) ids.add(String(v).trim());
-   }
- }
- return ids;
-}
-
-function getTeacherCandidateIds(user) {
- const ids = new Set();
- if (!user) return ids;
- for (const v of [user.teacherId, user.linkedTeacherId]) {
-   if (v) ids.add(String(v).trim());
- }
- return ids;
- }
-
-function isBranchScoped(user, recordBranch) {
-  if (!user) return false;
-  if (user.role === 'hq') return true;
-  if (user.role === 'reception') {
-    if (isAllBranchReception(user)) return true;
-    return String(recordBranch || '').trim() === String(user.branch).trim();
-  }
-  if (user.role === 'teacher') {
-    const userBranch = String(user.branch || '').trim();
-    const targetBranch = String(recordBranch || '').trim();
-    if (!userBranch || !targetBranch) return false;
-    return userBranch === targetBranch;
-  }
-  return false;
-}
-
-function isAssignedTeacher(user, lesson) {
-  if (!user || !lesson) return false;
-  if (user.role === 'hq') return true;
-  if (user.role === 'reception') {
-    return isBranchScoped(user, lesson.branch);
-  }
-  if (user.role !== 'teacher') return false;
-  if (!isBranchScoped(user, lesson.branch)) return false;
-
- const candidateIds = getTeacherCandidateIds(user);
- const lessonTeacherId = String(lesson.teacherId || lesson.defaultTeacherId || '').trim();
- if (candidateIds.size > 0 && lessonTeacherId) {
-   return candidateIds.has(lessonTeacherId);
-   }
-
-  const candidateNames = [user.linkedTeacherName, user.kanjiName, user.name]
-    .map((v) => String(v || '').trim())
-    .filter(Boolean);
-  const lessonTeacherName = String(lesson.teacherName || '').trim();
-  const defaultTeacherName = String(lesson.defaultTeacherName || '').trim();
-  return candidateNames.some(
-    (n) => (lessonTeacherName && namesMatch(n, lessonTeacherName)) || (defaultTeacherName && namesMatch(n, defaultTeacherName))
-  );
-}
-
-async function resolveParentStudentNames(user, allStudents) {
-  const names = new Set();
-  if (user.linkedStudentName) names.add(String(user.linkedStudentName).trim());
-  try {
-    const links = await listDocs('parent_student_links', { parentAccountId: user.id });
-    for (const l of links) {
-      if (l.studentName) names.add(String(l.studentName).trim());
-      if (l.studentId) {
-        const found = allStudents.find((s) => String(s.studentId) === String(l.studentId));
-        if (found?.name) names.add(String(found.name).trim());
-      }
-    }
-  } catch {
-    // optional collection
-  }
-  return Array.from(names);
-}
-
+import {
+  buildUnsubmittedReports,
+  isAllBranchReception,
+  getStudentCandidateIds,
+  getTeacherCandidateIds,
+  isBranchScoped,
+  isAssignedTeacher,
+  resolveParentStudentNames,
+} from '../lib/schedule-api-helpers.js';
 export default async function handler(req, res) {
   const auth = await requireAuth(req);
   if (!auth.ok) {
@@ -190,31 +38,18 @@ export default async function handler(req, res) {
   try {
     if (req.method === 'GET') {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-      const yearMonth = url.searchParams.get('yearMonth') || '2026-12';
-      if (!/^\d{4}-\d{2}$/.test(yearMonth)) {
+      const nowForDefault = new Date();
+      const defaultYearMonth = `${nowForDefault.getFullYear()}-${String(nowForDefault.getMonth() + 1).padStart(2, '0')}`;
+      const yearMonth = url.searchParams.get('yearMonth') || defaultYearMonth;
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(yearMonth)) {
         return sendJson(res, 400, { ok: false, error: 'yearMonthはYYYY-MM形式で指定してください' });
       }
 
       let templates = await listDocs('monthly_templates');
-      if (templates.length === 0) {
-        templates = loadJsonSeed('private_data/default-assignments.json');
-      }
 
       let students = await listDocs('student_quotas');
-      if (students.length === 0) {
-        students = loadJsonSeed('private_data/students-master.json');
-        if (students.length === 0) {
-          students = loadJsonSeed('public/private_data/data/students-master.json');
-        }
-      }
 
       let teachers = await listDocs('teachers_master');
-      if (teachers.length === 0) {
-        teachers = loadJsonSeed('private_data/teachers-master.json');
-        if (teachers.length === 0) {
-          teachers = loadJsonSeed('public/datprivate_data/a/teachers-master.json');
-        }
-      }
 
       const savedSchedules = await listDocs('lesson_schedules', { yearMonth });
       const monthSchedules = generateMonthFromFirstDay(yearMonth, templates, savedSchedules);
@@ -371,9 +206,6 @@ export default async function handler(req, res) {
         const sorted = sortMonthSchedule(schedules);
 
         let templates = await listDocs('monthly_templates');
-        if (templates.length === 0) {
-          templates = loadJsonSeed('private_data/default-assignments.json');
-        }
         const baseline = generateMonthFromFirstDay(yearMonth, templates, []);
         const baseMap = new Map(baseline.map((b) => [b.scheduleId, b]));
 
@@ -440,7 +272,7 @@ export default async function handler(req, res) {
 
         if (/^\d{4}-\d{2}$/.test(ym)) {
           let templates = await listDocs('monthly_templates');
-          if (templates.length === 0) templates = loadJsonSeed('private_data/default-assignments.json');
+          // Templates must be explicitly configured in Firestore; no bundled seed data is loaded.
           const savedRows = await listDocs('lesson_schedules', { yearMonth: ym });
           monthRows = generateMonthFromFirstDay(ym, templates, savedRows);
           if (!existingEntry) {

@@ -1,0 +1,29 @@
+[
+  {
+    "studentId": "stu_sample_001",
+    "status": "在籍中",
+    "name": "サンプル 太郎",
+    "grade": "中2",
+    "branch": "亀岡",
+    "defaultMonthlyQuota": 4,
+    "overridesByMonth": {}
+  },
+  {
+    "studentId": "stu_sample_002",
+    "status": "在籍中",
+    "name": "サンプル 花子",
+    "grade": "高1",
+    "branch": "長岡京",
+    "defaultMonthlyQuota": 4,
+    "overridesByMonth": {}
+  },
+  {
+    "studentId": "stu_sample_003",
+    "status": "在籍中",
+    "name": "サンプル 健太",
+    "grade": "小6",
+    "branch": "桂",
+    "defaultMonthlyQuota": 4,
+    "overridesByMonth": {}
+  }
+]

@@ -1,19 +1,23 @@
-import { isFirestoreEnabled, isProductionEnv, listDocs, sendJson } from './_utils.js';
+import { isFirestoreEnabled, isProductionEnv, sendJson } from './_utils.js';
 
 export default async function handler(req, res) {
+  if (req.method !== 'GET') {
+    res.setHeader?.('Allow', 'GET');
+    return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+  }
+
   try {
     const firestore = isFirestoreEnabled();
-    const accounts = await listDocs('accounts');
-    const templates = await listDocs('monthly_templates');
-    return sendJson(res, 200, {
-      ok: true,
-      version: 'v43',
-      storage: firestore ? 'firestore' : (isProductionEnv() ? 'unconfigured-error' : 'memory-fallback'),
-      accountCount: accounts.length,
-      templateCount: templates.length,
+    const production = isProductionEnv();
+    const storage = firestore ? 'firestore' : (production ? 'unconfigured' : 'memory-fallback');
+    const ok = firestore || !production;
+    return sendJson(res, ok ? 200 : 503, {
+      ok,
+      version: 'v45',
+      storage,
       timestamp: new Date().toISOString(),
     });
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, version: 'v43', error: err.message });
+  } catch {
+    return sendJson(res, 503, { ok: false, version: 'v45', error: 'Service unavailable' });
   }
 }

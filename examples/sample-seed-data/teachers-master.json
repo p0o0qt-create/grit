@@ -1,0 +1,42 @@
+[
+  {
+    "teacherId": "tch_sample_001",
+    "name": "見本 先生",
+    "status": "在職中",
+    "branches": [
+      "亀岡",
+      "長岡京"
+    ],
+    "availableDays": [
+      "月曜日",
+      "水曜日",
+      "金曜日"
+    ],
+    "workStart": "15:00",
+    "workEnd": "21:30",
+    "breakStart": "17:00",
+    "breakEnd": "17:15",
+    "maxLessonsPerDay": 4,
+    "allowOnline": true
+  },
+  {
+    "teacherId": "tch_sample_002",
+    "name": "テスト 講師",
+    "status": "在職中",
+    "branches": [
+      "桂",
+      "オンライン"
+    ],
+    "availableDays": [
+      "火曜日",
+      "木曜日",
+      "土曜日"
+    ],
+    "workStart": "14:30",
+    "workEnd": "21:00",
+    "breakStart": "17:30",
+    "breakEnd": "17:45",
+    "maxLessonsPerDay": 4,
+    "allowOnline": true
+  }
+]

@@ -1,0 +1,38 @@
+[
+  {
+    "assignmentId": "def_sample_001",
+    "sortOrder": 1,
+    "dayOfWeek": "月曜日",
+    "branch": "亀岡",
+    "timeSlot": "17:15-18:35",
+    "teacherId": "tch_sample_001",
+    "teacherName": "見本 先生",
+    "defaultTeacherName": "見本 先生",
+    "studentId": "stu_sample_001",
+    "studentName": "サンプル 太郎",
+    "school": "サンプル中学校",
+    "grade": "中2",
+    "subject": "数学",
+    "lessonMode": "in_person",
+    "isVacant": false,
+    "isActive": true
+  },
+  {
+    "assignmentId": "def_sample_002",
+    "sortOrder": 2,
+    "dayOfWeek": "水曜日",
+    "branch": "長岡京",
+    "timeSlot": "18:45-20:05",
+    "teacherId": "tch_sample_001",
+    "teacherName": "見本 先生",
+    "defaultTeacherName": "見本 先生",
+    "studentId": "stu_sample_002",
+    "studentName": "サンプル 花子",
+    "school": "サンプル高等学校",
+    "grade": "高1",
+    "subject": "英語",
+    "lessonMode": "in_person",
+    "isVacant": false,
+    "isActive": true
+  }
+]
