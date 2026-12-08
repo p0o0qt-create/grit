@@ -17,7 +17,9 @@ import {
   clearLoginFailures,
   writeAuditLog,
   getClientIp,
+  claimLineIdentity,
 } from './_utils.js';
+import { verifyLineIdToken } from '../lib/line-auth.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -25,9 +27,13 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { loginId, password, lineUserId, newPassword } = req.body || {};
+    const { loginId, password, lineIdToken, newPassword } = req.body || {};
+    const lineIdentity = await verifyLineIdToken(lineIdToken);
+    if (!lineIdentity.ok) {
+      return sendJson(res, lineIdentity.code === 'LINE_NOT_CONFIGURED' ? 503 : 401, { ok: false, error: lineIdentity.error, code: lineIdentity.code });
+    }
     const ipRateKey = getIpRateLimitKey(req);
-    const rateKey = getRateLimitKey(req, loginId || lineUserId || '');
+    const rateKey = getRateLimitKey(req, loginId || lineIdentity.lineUserId);
 
     const ipStatus = await checkLoginRateLimit(ipRateKey);
     const acctStatus = await checkLoginRateLimit(rateKey);
@@ -67,11 +73,7 @@ export default async function handler(req, res) {
     }
 
     let account = null;
-    if (lineUserId) {
-      const matched = await listDocs('accounts', { lineUserId: String(lineUserId).trim() });
-      account = matched[0] || null;
-    }
-    if (!account && loginId) {
+    if (loginId) {
       const cleanId = String(loginId).trim();
       account = await getDocById('accounts', cleanId);
       if (!account) {
@@ -143,6 +145,12 @@ export default async function handler(req, res) {
       });
     }
 
+    const lineClaim = await claimLineIdentity(account.id || account.loginId, lineIdentity.lineUserId);
+    if (!lineClaim.ok) {
+      await writeAuditLog({ action: 'LOGIN_LINE_IDENTITY_REJECTED', accountId: account.id || account.loginId, reason: lineClaim.reason, ip: getClientIp(req) });
+      return sendJson(res, 403, { ok: false, error: lineClaim.reason === 'line_already_linked' ? 'このLINEアカウントは別のGRITアカウントに連携済みです' : 'このGRITアカウントとLINEアカウントを連携できません。本部へお問い合わせください。' });
+    }
+    account = lineClaim.account;
     await clearLoginFailures(rateKey);
 
     let mustChangePassword = Boolean(account.mustChangePassword);

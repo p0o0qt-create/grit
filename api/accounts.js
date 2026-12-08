@@ -14,7 +14,10 @@ import {
   writeAuditLog,
   getClientIp,
   namesMatch,
+  claimLineIdentity,
+  releaseLineIdentity,
 } from './_utils.js';
+import { verifyLineIdToken } from '../lib/line-auth.js';
 
 const VALID_ROLES = ['hq', 'reception', 'teacher', 'student', 'parent'];
 const SELF_REGISTER_ROLES = ['teacher', 'student', 'parent'];
@@ -52,8 +55,12 @@ export default async function handler(req, res) {
       const name = String(reg.name || '').trim();
       const kanjiName = String(reg.kanjiName || '').trim();
       const branch = String(reg.branch || '').trim();
-      const lineFriendRegistered = Boolean(reg.lineFriendRegistered ?? true);
-      const lineUserId = String(reg.lineUserId || '').trim();
+      const lineFriendRegistered = false;
+      const lineIdToken = String(req.body?.lineIdToken || req.body?.payload?.lineIdToken || '').trim();
+      const lineIdentity = await verifyLineIdToken(lineIdToken);
+      if (!lineIdentity.ok) {
+        return sendJson(res, lineIdentity.code === 'LINE_NOT_CONFIGURED' ? 503 : 401, { ok: false, error: lineIdentity.error, code: lineIdentity.code });
+      }
       const linkedStudentName = String(reg.linkedStudentName || '').trim();
       const linkedTeacherName = String(reg.linkedTeacherName || '').trim();
       const password = String(reg.password || '').trim();
@@ -75,14 +82,7 @@ export default async function handler(req, res) {
       if (!pwCheck.ok) {
         return sendJson(res, 400, { ok: false, error: pwCheck.error });
       }
-      if (!lineFriendRegistered) {
-        return sendJson(res, 400, { ok: false, error: 'LINE公式アカウントの友だち登録による通知設定を確認してください' });
-      }
 
-      const existing = await getDocById('accounts', loginId);
-      if (existing) {
-        return sendJson(res, 409, { ok: false, error: `ログインID「${loginId}」は既に登録または申請中です` });
-      }
 
       const combinedName =
         kanjiName && name && !name.includes(kanjiName)
@@ -96,9 +96,9 @@ export default async function handler(req, res) {
         kanjiName,
         role,
         branch,
-        lineUserId,
         lineFriendRegistered,
-        lineNotificationMode: 'line_friend',
+        lineFriendStatus: 'unknown',
+        lineNotificationMode: 'line_identity',
         linkedStudentName,
         linkedTeacherName,
         passwordHash: hashPassword(password),
@@ -109,7 +109,12 @@ export default async function handler(req, res) {
         approvedAt: null,
       };
 
-      const saved = await saveDoc('accounts', loginId, pendingDoc);
+      const claim = await claimLineIdentity(loginId, lineIdentity.lineUserId, { accountData: pendingDoc });
+      if (!claim.ok) {
+        const message = claim.reason === 'account_exists' ? `ログインID「${loginId}」は既に登録または申請中です` : claim.reason === 'line_already_linked' ? 'このLINEアカウントは既に別のGRITアカウントに連携されています' : 'LINE連携を完了できませんでした';
+        return sendJson(res, 409, { ok: false, error: message });
+      }
+      const saved = claim.account;
       await writeAuditLog({
         action: 'SELF_REGISTER_SUBMITTED',
         targetAccountId: loginId,
@@ -258,8 +263,8 @@ export default async function handler(req, res) {
         const role = String(acc.role || '').trim();
         const branch = String(acc.branch || '').trim();
         const password = String(acc.password || '').trim();
-        const lineUserId = String(acc.lineUserId || '').trim();
-        const lineFriendRegistered = acc.lineFriendRegistered !== undefined ? Boolean(acc.lineFriendRegistered) : true;
+        const lineUserId = ''; // LINE ID is assigned only by verified LIFF login/registration
+        const lineFriendRegistered = false;
        const linkedStudentId = String(acc.linkedStudentId || '').trim();
       const linkedStudentIds = Array.isArray(acc.linkedStudentIds)
          ? acc.linkedStudentIds.map((v) => String(v || '').trim()).filter(Boolean)
@@ -317,7 +322,8 @@ export default async function handler(req, res) {
           branch,
           lineUserId,
           lineFriendRegistered,
-          lineNotificationMode: 'line_friend',
+          lineFriendStatus: 'unknown',
+          lineNotificationMode: 'line_identity',
           linkedStudentId: linkedStudentId || linkedStudentIds[0] || '',
           linkedStudentIds,
           linkedTeacherId,
@@ -383,11 +389,8 @@ export default async function handler(req, res) {
           kanjiName: acc.kanjiName !== undefined ? String(acc.kanjiName).trim() : (current.kanjiName || ''),
           role: nextRole,
           branch: acc.branch !== undefined ? String(acc.branch).trim() : current.branch,
-          lineUserId: acc.lineUserId !== undefined ? String(acc.lineUserId).trim() : (current.lineUserId || ''),
-          lineFriendRegistered:
-            acc.lineFriendRegistered !== undefined
-              ? Boolean(acc.lineFriendRegistered)
-              : (current.lineFriendRegistered ?? true),
+          lineUserId: current.lineUserId || '',
+          lineFriendRegistered: current.lineFriendRegistered ?? false,
           linkedStudentId:
             acc.linkedStudentId !== undefined ? String(acc.linkedStudentId).trim() : (current.linkedStudentId || ''),
           linkedStudentIds: Array.isArray(acc.linkedStudentIds)
@@ -493,6 +496,10 @@ export default async function handler(req, res) {
           if (did && did !== 'admin' && did !== auth.user.id) {
             await revokeUserSessions(did, 'account_deleted');
           }
+        }
+
+        if (targetAcc?.lineUserId) {
+          await releaseLineIdentity(targetAcc.id || targetAcc.loginId || targetId, targetAcc.lineUserId);
         }
 
         const deletedIds = [];

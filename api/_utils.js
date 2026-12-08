@@ -232,6 +232,84 @@ export async function batchSaveDocs(collectionName, items, idField = 'id') {
   return items.length;
 }
 
+/** Release a LINE identity mapping when its owning account is deleted. */
+export async function releaseLineIdentity(accountId, lineUserId) {
+  const id = String(accountId || '').trim();
+  const uid = String(lineUserId || '').trim();
+  if (!id || !uid) return false;
+  const linkId = crypto.createHash('sha256').update(uid).digest('hex');
+  const db = getFirestoreDb();
+  if (db) {
+    return db.runTransaction(async (tx) => {
+      const ref = db.collection('line_user_links').doc(linkId);
+      const snap = await tx.get(ref);
+      if (!snap.exists || String(snap.data().accountId || '') !== id) return false;
+      tx.delete(ref);
+      return true;
+    });
+  }
+  shouldUseMemoryFallback(null);
+  const links = getMemoryStore('line_user_links');
+  const link = links.get(linkId);
+  if (!link || String(link.accountId) !== id) return false;
+  links.delete(linkId);
+  return true;
+}
+
+/**
+ * Atomically claim a verified LINE identity for one GRIT account.
+ * The hashed link document provides a unique constraint across concurrent requests.
+ */
+export async function claimLineIdentity(accountId, lineUserId, { accountData = null } = {}) {
+  const id = String(accountId || '').trim();
+  const uid = String(lineUserId || '').trim();
+  if (!id || !uid) return { ok: false, reason: 'invalid_input' };
+
+  const legacyMatches = await listDocs('accounts', { lineUserId: uid }, { cacheTtlMs: 0 });
+  if (legacyMatches.some((item) => String(item.id) !== id)) {
+    return { ok: false, reason: 'line_already_linked' };
+  }
+  const linkId = crypto.createHash('sha256').update(uid).digest('hex');
+  const db = getFirestoreDb();
+  const now = new Date().toISOString();
+
+  if (db) {
+    return db.runTransaction(async (tx) => {
+      const accountRef = db.collection('accounts').doc(id);
+      const linkRef = db.collection('line_user_links').doc(linkId);
+      const [accountSnap, linkSnap] = await Promise.all([tx.get(accountRef), tx.get(linkRef)]);
+      if (accountData && accountSnap.exists) return { ok: false, reason: 'account_exists' };
+      if (!accountData && !accountSnap.exists) return { ok: false, reason: 'account_not_found' };
+      const current = accountSnap.exists ? accountSnap.data() : {};
+      if (current.lineUserId && String(current.lineUserId) !== uid) return { ok: false, reason: 'account_has_other_line' };
+      if (linkSnap.exists && String(linkSnap.data().accountId || '') !== id) return { ok: false, reason: 'line_already_linked' };
+
+      if (accountData) {
+        tx.create(accountRef, { ...accountData, id, lineUserId: uid, lineIdentityVerifiedAt: now, updatedAt: now });
+      } else {
+        tx.set(accountRef, { lineUserId: uid, lineIdentityVerifiedAt: now, updatedAt: now }, { merge: true });
+      }
+      if (!linkSnap.exists) tx.create(linkRef, { accountId: id, createdAt: now });
+      invalidateCollectionCache('accounts');
+      return { ok: true, account: { ...current, ...(accountData || {}), id, lineUserId: uid, lineIdentityVerifiedAt: now } };
+    });
+  }
+
+  shouldUseMemoryFallback(null);
+  const accounts = getMemoryStore('accounts');
+  const links = getMemoryStore('line_user_links');
+  if (accountData && accounts.has(id)) return { ok: false, reason: 'account_exists' };
+  if (!accountData && !accounts.has(id)) return { ok: false, reason: 'account_not_found' };
+  const current = accounts.get(id) || {};
+  if (current.lineUserId && String(current.lineUserId) !== uid) return { ok: false, reason: 'account_has_other_line' };
+  const link = links.get(linkId);
+  if (link && String(link.accountId) !== id) return { ok: false, reason: 'line_already_linked' };
+  const next = { ...current, ...(accountData || {}), id, lineUserId: uid, lineIdentityVerifiedAt: now, updatedAt: now };
+  accounts.set(id, next);
+  links.set(linkId, { id: linkId, accountId: id, createdAt: now });
+  return { ok: true, account: next };
+}
+
 export async function runFirestoreTransaction(fn) {
   const db = getFirestoreDb();
   if (db) {

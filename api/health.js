@@ -13,11 +13,11 @@ export default async function handler(req, res) {
     const ok = firestore || !production;
     return sendJson(res, ok ? 200 : 503, {
       ok,
-      version: 'v45',
+      version: 'v46',
       storage,
       timestamp: new Date().toISOString(),
     });
   } catch {
-    return sendJson(res, 503, { ok: false, version: 'v45', error: 'Service unavailable' });
+    return sendJson(res, 503, { ok: false, version: 'v46', error: 'Service unavailable' });
   }
 }
