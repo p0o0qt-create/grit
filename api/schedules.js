@@ -12,7 +12,6 @@ import {
   sendJson,
   writeAuditLog,
   getClientIp,
-  namesMatch,
 } from './_utils.js';
 import {
   generateMonthFromFirstDay,
@@ -28,14 +27,6 @@ import {
   isAssignedTeacher,
   resolveParentStudentNames,
 } from '../lib/schedule-api-helpers.js';
-
-function getLessonEndDateTime(dateStr, timeSlot) {
-  const m = String(timeSlot || '').match(/(\d{1,2}):(\d{2})\s*[-〜～]\s*(\d{1,2}):(\d{2})/);
-  const hh = m ? Number(m[3]) : 21;
-  const mm = m ? Number(m[4]) : 50;
-  return new Date(`${dateStr}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00+09:00`);
-}
-
 export default async function handler(req, res) {
   const auth = await requireAuth(req);
   if (!auth.ok) {
@@ -55,7 +46,9 @@ export default async function handler(req, res) {
       }
 
       let templates = await listDocs('monthly_templates');
+
       let students = await listDocs('student_quotas');
+
       let teachers = await listDocs('teachers_master');
 
       const savedSchedules = await listDocs('lesson_schedules', { yearMonth });
@@ -121,11 +114,7 @@ export default async function handler(req, res) {
         );
         scopedUnpaid = [];
         scopedReports = reports.filter(
-          (r) =>
-            namesMatch(r.teacherName, myTeacherName) ||
-            namesMatch(r.transferredToTeacher, myTeacherName) ||
-            String(r.submittedBy || '') === String(user.id) ||
-            Array.from(myStudentNames).some((mn) => namesMatch(r.studentName, mn))
+          (r) => namesMatch(r.teacherName, myTeacherName) || String(r.submittedBy || '') === String(user.id)
         );
         scopedUnsubmitted = allUnsubmitted.filter((u) => namesMatch(u.teacherName, myTeacherName));
       } else if (user.role === 'reception') {
@@ -140,38 +129,6 @@ export default async function handler(req, res) {
         }
       }
 
-      // 前回報告書マップを生成（代行講師・担当講師が直前指導内容を引き継ぐため）
-      const previousReportsMap = {};
-      const sortedReportsDesc = [...scopedReports].sort(
-        (a, b) =>
-          String(b.date || '').localeCompare(String(a.date || '')) ||
-          String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
-      );
-      for (const s of scopedSchedules) {
-        if (!s.studentName || s.isVacant) continue;
-        const prev = sortedReportsDesc.find(
-          (r) =>
-            String(r.date || '') < String(s.date || '') &&
-            namesMatch(r.studentName, s.studentName) &&
-            (!s.subject || !r.subject || String(r.subject).trim() === String(s.subject).trim())
-        );
-        if (prev) {
-          previousReportsMap[s.scheduleId] = {
-            reportId: prev.reportId,
-            date: prev.date,
-            timeSlot: prev.timeSlot,
-            teacherName: prev.teacherName,
-            cl1Content: prev.cl1Content,
-            cl1Eval: prev.cl1Eval,
-            cl2Content: prev.cl2Content,
-            cl2Eval: prev.cl2Eval,
-            homework: prev.homework,
-            homeworkStatus: prev.homeworkStatus,
-            memoComment: prev.memoComment,
-          };
-        }
-      }
-
       return sendJson(res, 200, {
         ok: true,
         storage: isFirestoreEnabled() ? 'firestore' : 'memory',
@@ -183,101 +140,12 @@ export default async function handler(req, res) {
         absences: scopedAbsences,
         unpaidList: scopedUnpaid,
         reports: scopedReports,
-        previousReports: previousReportsMap,
         unsubmittedReports: scopedUnsubmitted,
       });
     }
 
     if (req.method === 'POST') {
       const { action, payload } = req.body || {};
-
-      if (action === 'SEND_HQ_INSTRUCTION') {
-        if (!['hq', 'reception'].includes(user.role)) {
-          return sendJson(res, 403, { ok: false, error: '本部指示の送信権限がありません' });
-        }
-        const { entry, instructionText } = payload || {};
-        const text = String(instructionText ?? entry?.hqInstruction ?? entry?.note ?? '').trim();
-        if (!entry?.scheduleId || !text) {
-          return sendJson(res, 400, { ok: false, error: 'scheduleIdと本部指示内容が必要です' });
-        }
-        if (user.role === 'reception' && !isAllBranchReception(user) && !isBranchScoped(user, entry.branch)) {
-          return sendJson(res, 403, { ok: false, error: '他支部の本部指示は送信できません' });
-        }
-
-        const savedEntry = await saveDoc('lesson_schedules', entry.scheduleId, {
-          ...entry,
-          hqInstruction: text,
-          note: text,
-          hqInstructionUpdatedAt: new Date().toISOString(),
-          hqInstructionUpdatedBy: user.id,
-          isCustomized: true,
-        });
-
-        const accounts = await listDocs('accounts');
-        const tchName = String(savedEntry.teacherName || '').trim();
-        const teachersToNotify = accounts.filter(
-          (acc) =>
-            acc.status !== '無効' &&
-            acc.role === 'teacher' &&
-            tchName &&
-            namesMatch(acc.linkedTeacherName || acc.kanjiName || acc.name, tchName)
-        );
-
-        const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
-        const deliveries = [];
-        const msgText = [
-          '【GRIT指導学院】本部からの指示',
-          `対象日・コマ：${savedEntry.date || ''} ${savedEntry.timeSlot || ''}（${savedEntry.branch || ''}）`,
-          `担当講師：${tchName || '未割当'} 先生`,
-          `生徒様：${savedEntry.studentName || '-'}`,
-          `指示内容：${text}`,
-        ].join('\n');
-
-        for (const rec of teachersToNotify) {
-          const toId = String(rec.lineUserId || '').trim();
-          const retryKey = `hq_inst_${savedEntry.scheduleId}_${rec.id || rec.loginId}`;
-          const logId = `line_hq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          let status = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
-          let httpStatus = null;
-          let responseBody = '';
-          if (toId && accessToken) {
-            const lineResp = await fetch('https://api.line.me/v2/bot/message/push', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-                'X-Line-Retry-Key': retryKey.slice(0, 128),
-              },
-              body: JSON.stringify({ to: toId, messages: [{ type: 'text', text: msgText }] }),
-            });
-            httpStatus = lineResp.status;
-            responseBody = await lineResp.text();
-            status = lineResp.ok ? 'sent' : 'failed';
-          }
-          await saveDoc('notification_logs', logId, {
-            to: toId || rec.loginId,
-            recipientName: rec.name,
-            recipientRole: rec.role,
-            messages: [{ type: 'text', text: msgText }],
-            meta: { type: 'hq_instruction', scheduleId: savedEntry.scheduleId, retryKey },
-            sentBy: user.id,
-            status,
-            ...(httpStatus !== null ? { httpStatus, response: responseBody } : {}),
-          });
-          deliveries.push({ accountId: rec.id || rec.loginId, name: rec.name, status });
-        }
-
-        await writeAuditLog({
-          action: 'SEND_HQ_INSTRUCTION',
-          actorId: user.id,
-          role: user.role,
-          scheduleId: savedEntry.scheduleId,
-          deliveryCount: deliveries.length,
-          ip: getClientIp(req),
-        });
-
-        return sendJson(res, 200, { ok: true, entry: savedEntry, deliveries });
-      }
 
       if (action === 'IMPORT_DEFAULT_ASSIGNMENTS') {
         if (!['hq', 'reception'].includes(user.role)) {
@@ -404,6 +272,7 @@ export default async function handler(req, res) {
 
         if (/^\d{4}-\d{2}$/.test(ym)) {
           let templates = await listDocs('monthly_templates');
+          // Templates must be explicitly configured in Firestore; no bundled seed data is loaded.
           const savedRows = await listDocs('lesson_schedules', { yearMonth: ym });
           monthRows = generateMonthFromFirstDay(ym, templates, savedRows);
           if (!existingEntry) {
@@ -527,6 +396,7 @@ export default async function handler(req, res) {
         if (!request?.studentName || !request?.date) {
           return sendJson(res, 400, { ok: false, error: '生徒氏名と欠席日を指定してください' });
         }
+        // Student/parent may only submit absence for themselves/linked child
         if (user.role === 'student') {
           const myName = user.linkedStudentName || user.kanjiName || user.name || '';
           if (!namesMatch(request.studentName, myName)) {
@@ -774,9 +644,9 @@ export default async function handler(req, res) {
             homeworkStatus: col.homeworkStatus || '未',
             homeworkUnfinishedDetail: col.homeworkUnfinishedDetail || '',
             memoComment: col.memoComment || '',
-            reportCheck: false,
-            substituteHandoverCheck: false,
-            handoverStatus: 'normal',
+            reportCheck: Boolean(col.reportCheck),
+            substituteHandoverCheck: Boolean(col.substituteHandoverCheck),
+            handoverStatus: col.substituteHandoverCheck ? 'hq_history' : 'normal',
             targetTransferTeacher: col.targetTransferTeacher || report.targetTransferTeacher || '',
             transferredToTeacher: '',
             transferredAt: '',
@@ -809,6 +679,8 @@ export default async function handler(req, res) {
           for (const rec of recipients) {
             const toId = String(rec.lineUserId || '').trim();
             const logId = `line_rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const status = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
+
             let deliveryStatus = !toId ? 'recorded_in_portal' : accessToken ? 'sent' : 'simulated_no_token';
             let httpStatus = null;
             let responseBody = '';
@@ -843,6 +715,7 @@ export default async function handler(req, res) {
               name: rec.name,
               role: rec.role,
               status: deliveryStatus,
+              status,
             });
           }
         }
@@ -947,6 +820,7 @@ export default async function handler(req, res) {
           return sendJson(res, 403, { ok: false, error: '他支部の振替確定権限がありません' });
         }
 
+        // Prevent duplicate rescheduling of the same absence request atomically
         const nowIso = new Date().toISOString();
         const txResult = await runFirestoreTransaction(async (tx, db) => {
           if (tx && db) {
@@ -1070,6 +944,7 @@ export default async function handler(req, res) {
         for (const rec of recipients) {
           const toId = String(rec.lineUserId || '').trim();
           const logId = `line_res_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const status = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resDeliveryStatus = !toId ? 'friend_notified' : accessToken ? 'sent' : 'simulated_no_token';
           let resHttpStatus = null;
           let resBody = '';
