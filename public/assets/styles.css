@@ -1,68 +1,61 @@
 :root {
-      --bg: #f4f6f9;
+      --bg: #ffffff;
       --card: #ffffff;
-      --primary: #1e3a5f;
-      --accent: #2b6cb0;
+      --primary: #1a202c;
+      --accent: #2d3748;
       --danger: #c53030;
-      --success: #2f855a;
-      --border: #dce1e8;
+      --success: #2d3748;
+      --border: #cbd5e0;
       --text: #1a202c;
-      --slot-green: #e8f5e9;
-      --slot-yellow: #fffde7;
+      --slot-odd-green: #e8f5e9;
+      --slot-even-white: #ffffff;
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-    }
-    header {
-      background: var(--primary);
-      color: #fff;
-      padding: 14px 24px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-    header h1 { margin: 0; font-size: 1.15rem; }
-    .badge {
-      background: rgba(255,255,255,0.18);
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 0.82rem;
-    }
-    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
-    .table-wrap { max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
-    table.kamoku-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; table-layout: fixed; }
-    table.kamoku-table th, table.kamoku-table td { border: 1px solid #cbd5e0; padding: 6px 8px; vertical-align: middle; }
-    table.kamoku-table thead th { background: #d9d9d9; color: #1a202c; font-weight: 700; position: sticky; top: 0; z-index: 2; }
 
-    /* コマ単位の交互色（薄いみどり / 薄い黄色） */
-    tr.slot-parity-even > td { background: var(--slot-green); }
-    tr.slot-parity-odd > td { background: var(--slot-yellow); }
-
-    /* 日・曜日列は常に白固定 */
-    table.kamoku-table th.col-day,
-    table.kamoku-table td.col-day,
-    table.kamoku-table th.col-weekday,
-    table.kamoku-table td.col-weekday {
-      background: #ffffff !important;
+   .table-wrap {
+      max-height: 520px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #ffffff;
+    }
+    table.kamoku-table {
+      width: max-content;
+      min-width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      table-layout: auto;
+      background: #ffffff;
       color: #1a202c;
     }
+    table.kamoku-table th,
+    table.kamoku-table td {
+      border: 1px solid #4a5568;
+      padding: 6px 8px;
+      vertical-align: middle;
+      color: #1a202c;
+    }
+    table.kamoku-table thead th {
+      background: #ffffff;
+      color: #1a202c;
+      font-weight: 700;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      white-space: nowrap;
+    }
 
-    /* 本部指示は枠幅を保ったまま全文折り返し表示 */
+    /* 本部指示は固定幅を外しつつ全文折り返し表示 */
     .hq-instruction-cell {
-      width: 240px;
-      max-width: 240px;
+      width: auto;
+      max-width: none;
+      min-width: 220px;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       word-break: break-word;
     }
     .hq-note-input {
       width: 100%;
+      min-width: 220px;
       min-height: 58px;
       font-size: 0.82rem;
       padding: 5px 7px;
@@ -70,49 +63,28 @@
       overflow-wrap: anywhere;
       resize: vertical;
     }
+    /* コマ単位の色分け：奇数コマは薄緑、偶数コマは白 */
+    tr.slot-group-odd > td { background: var(--slot-odd-green); }
+    tr.slot-group-even > td { background: var(--slot-even-white); }
 
-    .wd-badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-weight: 700; min-width: 26px; text-align: center; }
-    .wd-mon { background: #dbeafe; color: #1e40af; }
-    .wd-tue { background: #fee2e2; color: #991b1b; }
-    .wd-wed { background: #cffafe; color: #155e75; }
-    .wd-thu { background: #dcfce7; color: #166534; }
-    .wd-fri { background: #fef3c7; color: #92400e; }
-    .wd-sat { background: #e0e7ff; color: #3730a3; }
-    .wd-sun { background: #fce7f3; color: #9d174d; }
+    /* 祝日のみ「日」列を赤文字（他は白黒デフォルト） */
+    table.kamoku-table td.col-day { color: #1a202c; font-weight: 600; }
+    table.kamoku-table tr.is-holiday td.col-day,
+    table.kamoku-table td.col-day.is-holiday-text { color: #c53030; font-weight: 700; }
+
+    /* 曜日列・バッジは白黒デフォルト */
+    table.kamoku-table td.col-weekday,
+    .wd-badge,
+    .wd-mon, .wd-tue, .wd-wed, .wd-thu, .wd-fri, .wd-sat, .wd-sun {
+      background: transparent;
+      color: #1a202c;
+      font-weight: 600;
+    }
     .holiday-badge { display: block; font-size: 0.7rem; color: #c53030; font-weight: 700; margin-top: 2px; line-height: 1.2; }
-    .row-vacant td:not(.col-day):not(.col-weekday) { opacity: 0.92; }
-    .vacant-pill { display: inline-block; background: #ffe066; color: #5c4700; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; }
-    .report-sheet { border: 2px solid #2d3748; border-radius: 6px; background: #fff; padding: 14px; }
-    .report-sheet-header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-bottom: 2px solid #2d3748; padding-bottom: 10px; margin-bottom: 12px; }
-    .report-cols-grid { display: grid; grid-template-columns: repeat(3, minmax(250px, 1fr)); gap: 10px; }
-    @media (max-width: 960px) { .report-cols-grid { grid-template-columns: 1fr; } }
-    .report-col-box { border: 1.5px solid #4a5568; border-radius: 4px; background: #fcfcfd; display: flex; flex-direction: column; }
-    .report-col-cell { border-bottom: 1px solid #cbd5e0; padding: 8px; }
-    .report-col-cell:last-child { border-bottom: none; }
-    .report-col-cell label { font-size: 0.78rem; font-weight: 700; color: #2d3748; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
-    .report-col-cell textarea { width: 100%; min-height: 46px; font-size: 0.84rem; padding: 5px 7px; border: 1px solid var(--border); border-radius: 4px; resize: vertical; }
-    .report-slot-legend { font-size: 0.76rem; color: #4a5568; margin-top: 8px; border-top: 1px solid #cbd5e0; padding-top: 6px; }
-    .teacher-select { width: 100%; min-width: 120px; font-size: 0.82rem; padding: 5px 6px; }
-    .status-pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: #edf2f7; color: #2d3748; }
-    .st-scheduled { background: #e6fffa; color: #234e52; }
-    .st-absent { background: #fff5f5; color: #9b2c2c; }
-    .st-rescheduled { background: #ebf8ff; color: #2a4365; }
-    .st-vacant { background: #fefcbf; color: #744210; }
-    .hidden { display: none !important; }
-    main { max-width: 1360px; margin: 20px auto; padding: 0 16px 48px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
-    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-    .tab-btn { padding: 9px 16px; border: 1px solid var(--border); background: #fff; border-radius: 8px; cursor: pointer; font-weight: 600; }
-    .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .tab-panel { display: none; }
-    .tab-panel.active { display: block !important; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-    label { display: flex; flex-direction: column; gap: 5px; font-size: 0.88rem; font-weight: 600; }
-    input, select, button { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 0.92rem; }
-    button.primary { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; }
-    button.success { background: var(--success); color: #fff; border: none; cursor: pointer; font-weight: 600; }
-    button.danger { background: var(--danger); color: #fff; border: none; cursor: pointer; font-weight: 600; }
-    button.secondary { background: #edf2f7; color: var(--text); border: 1px solid var(--border); cursor: pointer; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; margin-top: 10px; }
-    th, td { border: 1px solid var(--border); padding: 7px 8px; text-align: left; }
-    th { background: #edf2f7; position: sticky; top: 0; }
+    .row-vacant td { opacity: 1; }
+    .vacant-pill { display: inline-block; background: #ffffff; color: #1a202c; border: 1px solid #4a5568; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; }
+    .status-pill, .st-scheduled, .st-absent, .st-rescheduled, .st-vacant {
+      background: #ffffff;
+      color: #1a202c;
+      border: 1px solid #718096;
+    }
