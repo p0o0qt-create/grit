@@ -1,0 +1,2 @@
+name,email,employmentStatus,approvalStatus,defaultSubjects,lineLinkStatus,lineUserId,receiveHqInstructionPush,contactFallbackNote
+山田 太郎,yamada@example.com,active,approved,英語|数学,unlinked,,true,教室PCで口頭伝達

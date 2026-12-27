@@ -476,6 +476,9 @@ export async function requireAuth(req, allowedRoles = [], { allowPasswordChangeO
   if (!user) {
     return { ok: false, status: 401, error: '認証が必要です（再ログインしてください）' };
   }
+  if (user.role === 'hq' && user.hqSmsVerified !== true) {
+    return { ok: false, status: 401, code: 'HQ_SMS_REQUIRED', error: '本部IDはSMS 2要素認証が必要です。再ログインしてください。' };
+  }
   if (await isSessionRevoked(user)) {
     return { ok: false, status: 401, code: 'SESSION_REVOKED', error: 'セッションが無効化されています（再ログインしてください）' };
   }

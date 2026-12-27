@@ -7,10 +7,28 @@ function escapeHtml(v) {
     .replace(/'/g, '&#39;');
 }
 
+function normalizeJapaneseMobileInput(value) {
+  const raw = String(value || '').trim()
+    .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xFEE0));
+  const compact = raw.replace(/[\s().-]/g, '');
+  if (/^\+[1-9]\d{7,14}$/.test(compact)) return compact;
+  if (/^0[789]0\d{8}$/.test(compact)) return `+81${compact.slice(1)}`;
+  return raw;
+}
+
+// Convert domestic Japanese mobile numbers when the user leaves either HQ phone field.
+document.addEventListener('focusout', (event) => {
+  const input = event.target;
+  if (input?.matches?.('[data-acc-phone], #newAccPhoneNumber')) {
+    input.value = normalizeJapaneseMobileInput(input.value);
+  }
+});
+
     let authToken = '';
     let currentUser = null;
     let lineLiff = null;
     let lineAuthReady = false;
+    let pendingHqSmsChallenge = '';
 
     async function getFreshLineIdToken() {
       if (!lineAuthReady || !lineLiff || !lineLiff.isLoggedIn()) throw new Error('LINE認証の準備ができていません。LINEからアクセスし直してください。');
@@ -147,6 +165,8 @@ function escapeHtml(v) {
       authToken = '';
       currentUser = null;
       lastLoginPasswordCache = '';
+      pendingHqSmsChallenge = '';
+      document.getElementById('hqSmsPanel')?.classList.add('hidden');
       clearSessionFromStorage();
 
       document.getElementById('userBadge').textContent = '未ログイン';
@@ -326,6 +346,16 @@ function escapeHtml(v) {
           }
           return;
         }
+        if (data.requiresSmsVerification) {
+          pendingHqSmsChallenge = data.challengeToken;
+          const panel = document.getElementById('hqSmsPanel');
+          panel?.classList.remove('hidden');
+          document.getElementById('hqSmsHint').textContent = `本部IDの追加確認です。${data.maskedPhone || ''} 宛てのSMS確認コードを入力してください。コードの有効期限は5分です。`;
+          document.getElementById('hqSmsCodeInput').value = '';
+          document.getElementById('hqSmsMsg').textContent = '';
+          if (msgEl) { msgEl.style.color = '#2f855a'; msgEl.textContent = 'パスワード確認済み。SMS認証を完了してください。'; }
+          return;
+        }
         authToken = data.token;
         currentUser = { ...data.account, mustChangePassword: Boolean(data.mustChangePassword) };
         lastLoginPasswordCache = data.mustChangePassword ? password : '';
@@ -337,6 +367,34 @@ function escapeHtml(v) {
       } finally {
         if (loginBtn) loginBtn.disabled = false;
       }
+    });
+
+    document.getElementById('verifyHqSmsBtn')?.addEventListener('click', async () => {
+      const code = document.getElementById('hqSmsCodeInput')?.value.trim() || '';
+      const msg = document.getElementById('hqSmsMsg');
+      const btn = document.getElementById('verifyHqSmsBtn');
+      if (!pendingHqSmsChallenge || !code) { if (msg) msg.textContent = 'SMS確認コードを入力してください。'; return; }
+      if (btn) btn.disabled = true;
+      try {
+        const lineIdToken = await getFreshLineIdToken();
+        const data = await apiFetch('/api/hq-sms', { method: 'POST', body: JSON.stringify({ challengeToken: pendingHqSmsChallenge, code, lineIdToken }) });
+        if (!data.ok) { if (msg) msg.textContent = data.error || 'SMS認証に失敗しました。'; return; }
+        pendingHqSmsChallenge = '';
+        authToken = data.token;
+        currentUser = { ...data.account, mustChangePassword: Boolean(data.mustChangePassword) };
+        lastLoginPasswordCache = '';
+        document.getElementById('passwordInput').value = '';
+        document.getElementById('hqSmsPanel')?.classList.add('hidden');
+        saveSessionToStorage(authToken, currentUser);
+        await activateAuthenticatedWorkspace(currentUser);
+      } catch (err) { if (msg) msg.textContent = err?.message || 'SMS認証に失敗しました。'; }
+      finally { if (btn) btn.disabled = false; }
+    });
+    document.getElementById('cancelHqSmsBtn')?.addEventListener('click', () => {
+      pendingHqSmsChallenge = '';
+      document.getElementById('hqSmsPanel')?.classList.add('hidden');
+      document.getElementById('hqSmsCodeInput').value = '';
+      document.getElementById('loginMsg').textContent = 'ログインIDとパスワードから再度ログインしてください。';
     });
 
     // Restore active tab session if available
@@ -1674,12 +1732,13 @@ function escapeHtml(v) {
                   </select>
                 </td>
                 <td><input type="text" value="${(acc.branch || '').replace(/"/g, '&quot;')}" data-acc-branch="${accId}" style="width:110px;" /></td>
+                <td>${currentUser?.role === 'hq' ? `<input type="tel" value="${(acc.phoneNumber || '').replace(/"/g, '&quot;')}" data-acc-phone="${accId}" placeholder="09012345678 → +819012345678" style="width:145px;" />` : '—'}</td>
                 <td>
                   <input type="text" list="masterTeacherNamesList" value="${(acc.linkedTeacherName || '').replace(/"/g, '&quot;')}" data-acc-linked-teacher="${accId}" placeholder="紐づけ講師氏名" style="width:145px;" />
                   <input type="text" list="masterStudentNamesList" value="${(acc.linkedStudentName || '').replace(/"/g, '&quot;')}" data-acc-linked-student="${accId}" placeholder="紐づけ生徒氏名" style="width:145px; margin-top:4px;" />
                 </td>
                 <td>${acc.lineUserId ? '連携済' : '未連携'}</td>
-                <td>${acc.status || '有効'}</td>
+                <td>${acc.role === 'hq' && currentUser?.role === 'hq' ? `<select data-acc-status="${accId}"><option value="有効" ${acc.status !== '無効' ? 'selected' : ''}>有効</option><option value="無効" ${acc.status === '無効' ? 'selected' : ''}>無効</option></select>` : (acc.status || '有効')}</td>
                 <td style="white-space:nowrap;">
                   ${acc.status === '承認待ち' ? `<button class="success" data-approve-acc="${accId}">相互確認・承認</button>` : ''}
                   <button class="secondary" data-save-acc="${accId}">更新</button>
@@ -1688,7 +1747,7 @@ function escapeHtml(v) {
               </tr>
             `;
           }).join('')
-        : '<tr><td colspan="8">登録済みアカウントがありません</td></tr>';
+        : '<tr><td colspan="9">登録済みアカウントがありません</td></tr>';
 
       tbody.querySelectorAll('[data-approve-acc]').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -1735,6 +1794,8 @@ function escapeHtml(v) {
           const brInp = tbody.querySelector(`[data-acc-branch="${accId}"]`);
           const tchInp = tbody.querySelector(`[data-acc-linked-teacher="${accId}"]`);
           const stuInp = tbody.querySelector(`[data-acc-linked-student="${accId}"]`);
+          const phoneInp = tbody.querySelector(`[data-acc-phone="${accId}"]`);
+          const statusSel = tbody.querySelector(`[data-acc-status="${accId}"]`);
           const res = await apiFetch('/api/accounts', {
             method: 'POST',
             body: JSON.stringify({
@@ -1746,6 +1807,8 @@ function escapeHtml(v) {
                   branch: brInp ? brInp.value.trim() : undefined,
                   linkedTeacherName: tchInp ? tchInp.value.trim() : undefined,
                   linkedStudentName: stuInp ? stuInp.value.trim() : undefined,
+                  ...(phoneInp && roleSel?.value === 'hq' ? { phoneNumber: normalizeJapaneseMobileInput(phoneInp.value) } : {}),
+                  ...(statusSel ? { status: statusSel.value } : {}),
                 },
               },
             }),
@@ -1884,13 +1947,16 @@ function escapeHtml(v) {
       const linkedStudentName = document.getElementById('newAccLinkedStudent')?.value.trim() || '';
       const linkedTeacherName = document.getElementById('newAccLinkedTeacher')?.value.trim() || '';
       const password = document.getElementById('newAccPassword').value;
+      const phoneInput = document.getElementById('newAccPhoneNumber');
+      const phoneNumber = normalizeJapaneseMobileInput(phoneInput?.value || '');
+      if (phoneInput) phoneInput.value = phoneNumber;
 
       const res = await apiFetch('/api/accounts', {
         method: 'POST',
         body: JSON.stringify({
           action: 'CREATE_ACCOUNT',
           payload: {
-            account: { role, loginId, name, branch, linkedStudentName, linkedTeacherName, password },
+            account: { role, loginId, name, branch, linkedStudentName, linkedTeacherName, password, ...(role === 'hq' ? { phoneNumber } : {}) },
           },
         }),
       });
@@ -1903,6 +1969,7 @@ function escapeHtml(v) {
       document.getElementById('newAccLoginId').value = '';
       document.getElementById('newAccName').value = '';
       document.getElementById('newAccPassword').value = '';
+      document.getElementById('newAccPhoneNumber').value = '';
       alert(`${ROLE_LABELS[role] || role} アカウント「${loginId}」を登録しました`);
       await loadAccounts();
     });

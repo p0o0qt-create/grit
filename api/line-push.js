@@ -1,190 +1,193 @@
-import crypto from 'node:crypto';
-import {
-  listDocs,
-  saveDoc,
-  requireAuth,
-  sendJson,
-  writeAuditLog,
-  getClientIp,
-  namesMatch,
-} from './_utils.js';
+import { FieldValue } from 'firebase-admin/firestore';
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+const ALLOWED_ROLES = new Set(['hq', '本部', 'reception']);
+const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+const CATEGORY_LABELS = {
+  general: '一般連絡',
+  schedule_change: '日程・コマ変更',
+  exam_prep: '定期テスト・受験対策',
+  report_reminder: '指導報告書リマインド',
+};
+
+function createHttpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+export function validateLinePushPayload(body) {
+  if (!body || typeof body !== 'object') {
+    throw createHttpError(400, 'リクエストボディが不正です');
+  }
+  if (body.type !== 'schedule_hq_instruction') {
+    throw createHttpError(400, '未対応の送信種別です');
   }
 
-  // Restrict direct push API to operational roles (hq / reception / teacher)
-  const auth = await requireAuth(req, ['hq', 'reception', 'teacher']);
-  if (!auth.ok) {
-    return sendJson(res, auth.status, { ok: false, error: auth.error, code: auth.code });
+  const monthId = String(body.monthId || '').trim();
+  if (!MONTH_REGEX.test(monthId)) {
+    throw createHttpError(400, 'monthId は YYYY-MM 形式で指定してください');
+  }
+
+  const version = Number(body.version);
+  if (!Number.isInteger(version) || version < 1) {
+    throw createHttpError(400, 'version は1以上の整数を指定してください');
+  }
+
+  if (!Array.isArray(body.teacherUids) || body.teacherUids.length === 0) {
+    throw createHttpError(400, 'teacherUids は1件以上の配列で指定してください');
+  }
+  if (body.teacherUids.length > 200) {
+    throw createHttpError(400, '一度に送信できる講師数の上限（200名）を超えています');
+  }
+
+  const teacherUids = [...new Set(body.teacherUids.map((u) => String(u || '').trim()).filter(Boolean))];
+  if (teacherUids.length === 0) {
+    throw createHttpError(400, '有効な講師IDが含まれていません');
+  }
+
+  return { monthId, version, teacherUids };
+}
+
+function formatLineMessage(monthId, inst) {
+  const category = CATEGORY_LABELS[inst.category] || '連絡';
+  const urgentPrefix = inst.priority === 'urgent' ? '【至急】' : '';
+  const deadlineLine = inst.deadlineAt ? `\n対応期限：${inst.deadlineAt}` : '';
+  const footer = inst.acknowledgementRequired
+    ? '※内容を確認のうえ、管理画面または返信にてご対応をお願いします。'
+    : '※管理画面から最新スケジュールをご確認ください。';
+
+  return `${urgentPrefix}【GRIT指導学院】${monthId} 月次スケジュール本部指示（${category}）${deadlineLine}\n\n${inst.text}\n\n${footer}`;
+}
+
+async function pushLineText(lineUserId, text) {
+  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  if (!token) throw createHttpError(500, 'LINE_CHANNEL_ACCESS_TOKEN が未設定です');
+
+  const res = await fetch('https://api.line.me/v2/bot/message/push', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      to: lineUserId,
+      messages: [{ type: 'text', text }],
+    }),
+  });
+
+  if (!res.ok) {
+    const raw = await res.text();
+    throw new Error(`LINE Messaging API ${res.status}: ${raw.slice(0, 300)}`);
+  }
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  async function next() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx]);
+    }
+  }
+
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, next);
+  await Promise.all(runners);
+  return results;
+}
+
+export async function handleScheduleInstructionPush(req, res, { db, actor }) {
+  if (!actor?.uid || !ALLOWED_ROLES.has(actor.role)) {
+    return res.status(403).json({ error: 'LINE送信を実行する権限がありません' });
   }
 
   try {
-    const { to, recipientAccountId, messages, meta = {} } = req.body || {};
-    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 5) {
-      return sendJson(res, 400, { ok: false, error: 'messagesは1〜5件の配列で指定してください' });
+    const { monthId, version, teacherUids } = validateLinePushPayload(req.body);
+
+    const scheduleSnap = await db.collection('monthlySchedules').doc(monthId).get();
+    const inst = scheduleSnap.data()?.hqInstruction;
+    if (!inst?.text) {
+      return res.status(400).json({ error: '保存済みの本部指示が見つかりません' });
+    }
+    if (inst.version !== version) {
+      return res.status(409).json({
+        error: `指示バージョンが最新ではありません（要求: v${version} / 最新: v${inst.version}）`,
+      });
     }
 
-    const validMsg = messages.every(
-      (m) => m && m.type === 'text' && typeof m.text === 'string' && m.text.trim().length > 0 && m.text.length <= 2000
-    );
-    if (!validMsg) {
-      return sendJson(res, 400, { ok: false, error: '送信メッセージは有効なテキスト（2000文字以内）である必要があります' });
-    }
+    const messageText = formatLineMessage(monthId, inst);
 
-    const accounts = await listDocs('accounts');
-    let targetAccount = null;
+    const results = await runWithConcurrency(teacherUids, 4, async (uid) => {
+      const logId = `${monthId}_${uid}_v${version}`;
+      const logRef = db.collection('lineInstructionLogs').doc(logId);
+      const existingLog = await logRef.get();
 
-    if (recipientAccountId) {
-      targetAccount = accounts.find(
-        (a) => String(a.id || a.loginId) === String(recipientAccountId).trim()
-      );
-      if (!targetAccount) {
-        return sendJson(res, 404, { ok: false, error: '指定された送信先アカウントが見つかりません' });
+      if (existingLog.exists && existingLog.data()?.status === 'sent') {
+        return { uid, status: 'already_sent' };
       }
-    } else if (to) {
-      const cleanTo = String(to).trim();
-      targetAccount = accounts.find((a) => String(a.lineUserId || '').trim() === cleanTo);
-      if (!targetAccount) {
-        return sendJson(res, 403, {
-          ok: false,
-          error: 'システムに登録されていない任意のLINE送信先への直接送信は許可されていません',
-        });
+
+      const accSnap = await db.collection('accounts').doc(uid).get();
+      const acc = accSnap.data() || {};
+
+      const isInactive = acc.employmentStatus === 'leave' || acc.employmentStatus === 'retired';
+      const isOptedOut = acc.receiveHqInstructionPush === false;
+      const isLinked = acc.lineLinkStatus === 'linked' && Boolean(acc.lineUserId);
+
+      if (isInactive || isOptedOut || !isLinked) {
+        await logRef.set(
+          {
+            month: monthId,
+            teacherUid: uid,
+            instructionVersion: version,
+            status: 'skipped_unlinked',
+            reason: isInactive ? 'inactive' : isOptedOut ? 'opted_out' : 'unlinked',
+            sentBy: actor.uid,
+            sentAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return { uid, status: 'skipped_unlinked' };
       }
-    } else {
-      return sendJson(res, 400, { ok: false, error: '送信先アカウント(recipientAccountId)または登録済み送信先(to)が必要です' });
-    }
 
-    if (targetAccount.status === '無効') {
-      return sendJson(res, 403, { ok: false, error: '無効化されたアカウントには通知送信できません' });
-    }
-
-    // Teacher can only message linked students/parents or self (ID match first, then name fallback)
-    if (auth.user.role === 'teacher') {
-      const senderTeacherIds = new Set(
-        [auth.user.linkedTeacherId, auth.user.id, auth.user.loginId]
-          .map((v) => String(v || '').trim())
-          .filter(Boolean)
-      );
-      const targetTeacherIds = new Set(
-        [targetAccount.linkedTeacherId, targetAccount.id, targetAccount.loginId]
-          .map((v) => String(v || '').trim())
-          .filter(Boolean)
-      );
-      const idMatched = [...senderTeacherIds].some((tid) => targetTeacherIds.has(tid));
-      const hasExplicitTargetTeacherId = Boolean(String(targetAccount.linkedTeacherId || '').trim());
-      const nameMatched =
-        !hasExplicitTargetTeacherId &&
-        ['student', 'parent'].includes(targetAccount.role) &&
-        namesMatch(targetAccount.linkedTeacherName, auth.user.linkedTeacherName || auth.user.name);
-      const allowed =
-        String(targetAccount.id) === String(auth.user.id) ||
-        idMatched ||
-        nameMatched;
-      if (!allowed) {
-        await writeAuditLog({
-          action: 'LINE_PUSH_FORBIDDEN',
-          actorId: auth.user.id,
-          targetAccountId: targetAccount.id,
-          ip: getClientIp(req),
-        });
-        return sendJson(res, 403, { ok: false, error: '担当外のアカウントへLINE通知を送信する権限がありません' });
+      try {
+        await pushLineText(acc.lineUserId, messageText);
+        await logRef.set(
+          {
+            month: monthId,
+            teacherUid: uid,
+            lineUserId: acc.lineUserId,
+            instructionVersion: version,
+            status: 'sent',
+            errorMessage: null,
+            sentBy: actor.uid,
+            sentAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return { uid, status: 'sent' };
+      } catch (err) {
+        const msg = String(err?.message || err);
+        await logRef.set(
+          {
+            month: monthId,
+            teacherUid: uid,
+            lineUserId: acc.lineUserId,
+            instructionVersion: version,
+            status: 'failed',
+            errorMessage: msg,
+            sentBy: actor.uid,
+            sentAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return { uid, status: 'failed', error: msg };
       }
-    }
-
-    // Reception can only message accounts in their branch (unless explicit all-branch)
-   if (auth.user.role === 'reception') {
-     const senderBr = String(auth.user.branch || '').trim();
-     const hasAllBr = Boolean(auth.user.allBranchesAccess) || senderBr === '全支部' || senderBr === '本部';
-     const targetBr = String(targetAccount.branch || '').trim();
-     if (!hasAllBr && (!senderBr || !targetBr || targetBr !== senderBr)) {
-       return sendJson(res, 403, { ok: false, error: '他支部のアカウントへLINE通知を送信する権限がありません' });
-     }
-    }
-
-    const resolvedTo = String(targetAccount.lineUserId || '').trim();
-    const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN;
-    const logId = `line_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-
-    if (!resolvedTo) {
-      await saveDoc('notification_logs', logId, {
-        to: '',
-        recipientAccountId: targetAccount.id,
-        recipientName: targetAccount.name,
-        recipientRole: targetAccount.role,
-        messages,
-        meta,
-        sentBy: auth.user.id,
-        status: 'skipped_no_line_id',
-      });
-      return sendJson(res, 200, {
-        ok: true,
-        skipped: true,
-        logId,
-        message: '送信先アカウントにLINE User IDが未登録のためログのみ記録しました',
-      });
-    }
-
-    if (!accessToken) {
-      await saveDoc('notification_logs', logId, {
-        to: resolvedTo,
-        recipientAccountId: targetAccount.id,
-        recipientName: targetAccount.name,
-        recipientRole: targetAccount.role,
-        messages,
-        meta,
-        sentBy: auth.user.id,
-        status: 'simulated_no_token',
-      });
-      return sendJson(res, 200, {
-        ok: true,
-        simulated: true,
-        logId,
-        message: 'LINE_CHANNEL_ACCESS_TOKEN未設定のため送信ログのみ記録しました',
-      });
-    }
-
-    const lineRes = await fetch('https://api.line.me/v2/bot/message/push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({ to: resolvedTo, messages }),
     });
 
-    const bodyText = await lineRes.text();
-    await saveDoc('notification_logs', logId, {
-      to: resolvedTo,
-      recipientAccountId: targetAccount.id,
-      recipientName: targetAccount.name,
-      recipientRole: targetAccount.role,
-      messages,
-      meta,
-      sentBy: auth.user.id,
-      status: lineRes.ok ? 'sent' : 'failed',
-      httpStatus: lineRes.status,
-      response: bodyText,
-    });
-
-    await writeAuditLog({
-      action: 'LINE_PUSH_EXECUTED',
-      actorId: auth.user.id,
-      actorRole: auth.user.role,
-      recipientAccountId: targetAccount.id,
-      status: lineRes.ok ? 'sent' : 'failed',
-      logId,
-      ip: getClientIp(req),
-    });
-
-    if (!lineRes.ok) {
-      return sendJson(res, 502, { ok: false, error: `LINE APIエラー: ${bodyText}`, logId });
-    }
-
-    return sendJson(res, 200, { ok: true, logId });
+    return res.status(200).json({ ok: true, monthId, version, results });
   } catch (err) {
-    console.error('LINE push error:', err);
-    return sendJson(res, 500, { ok: false, error: err.message || 'LINE通知送信に失敗しました' });
+    const status = err.status || 500;
+    return res.status(status).json({ error: err.message || '送信処理に失敗しました' });
   }
 }

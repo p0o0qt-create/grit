@@ -1,0 +1,83 @@
+<!-- 月次指示フォームセクション -->
+<section id="hq-instruction-panel" class="card">
+  <div class="panel-header">
+    <h2>月次スケジュール 本部指示・LINE送信</h2>
+    <span id="instruction-version-badge" class="badge">v0（未登録）</span>
+  </div>
+
+  <form id="hq-instruction-form">
+    <div class="form-row">
+      <label for="inst-month">対象月 <span class="req">*</span></label>
+      <input type="month" id="inst-month" required />
+    </div>
+
+    <div class="form-row two-col">
+      <div>
+        <label for="inst-category">カテゴリ <span class="req">*</span></label>
+        <select id="inst-category" required>
+          <option value="general">一般連絡</option>
+          <option value="schedule_change">日程・コマ変更</option>
+          <option value="exam_prep">定期テスト・受験対策</option>
+          <option value="report_reminder">指導報告書リマインド</option>
+        </select>
+      </div>
+      <div>
+        <label for="inst-priority">優先度 <span class="req">*</span></label>
+        <select id="inst-priority" required>
+          <option value="normal">通常</option>
+          <option value="urgent">至急</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-row two-col">
+      <div>
+        <label for="inst-deadline">対応期限（任意）</label>
+        <input type="date" id="inst-deadline" />
+      </div>
+      <div class="checkbox-inline">
+        <label>
+          <input type="checkbox" id="inst-ack-required" checked />
+          確認返信を必須にする
+        </label>
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label>送信対象範囲 <span class="req">*</span></label>
+      <div class="radio-group">
+        <label><input type="radio" name="targetScope" value="all_assigned" checked /> 対象月の担当講師全員</label>
+        <label><input type="radio" name="targetScope" value="selected_teachers" /> 講師を個別選択</label>
+      </div>
+    </div>
+
+    <div id="teacher-selector-box" class="teacher-selector" hidden>
+      <div class="selector-actions">
+        <span>送信先講師を選択（LINE連携済み・稼働中のみ送信可能）</span>
+        <button type="button" id="btn-select-all-linked">連携済みを全選択</button>
+      </div>
+      <div id="teacher-list" class="teacher-list">
+        <!-- JSで描画 -->
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label for="inst-text">本部指示本文 <span class="req">*</span></label>
+      <textarea id="inst-text" rows="5" maxlength="1000" required
+        placeholder="例：1月のテスト対策期間に伴い、中3英語・数学の振替枠を優先確保してください。"></textarea>
+      <div class="char-count"><span id="inst-text-count">0</span> / 1000文字</div>
+    </div>
+
+    <div class="preview-box">
+      <div class="preview-label">LINE送信プレビュー</div>
+      <pre id="line-message-preview"></pre>
+    </div>
+
+    <div class="form-actions">
+      <button type="button" id="btn-save-instruction" class="btn-secondary">下書き・指示を保存</button>
+      <button type="submit" id="btn-send-line" class="btn-primary">保存してLINE送信</button>
+    </div>
+  </form>
+
+  <div id="inst-result-area" class="result-area" hidden></div>
+</section>

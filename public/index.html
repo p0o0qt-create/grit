@@ -35,6 +35,18 @@
           <button type="submit" class="primary" id="loginBtn">ログイン</button>
         </div>
       </form>
+      <div id="hqSmsPanel" class="card hidden" style="background:#f0f7ff; margin-top:12px;">
+        <h3 style="margin:0 0 6px 0;">本部ID SMS 2要素認証</h3>
+        <p id="hqSmsHint" style="font-size:0.86rem;">登録済み携帯電話番号へ確認コードを送信しました。</p>
+        <div class="toolbar">
+          <label>SMS確認コード
+            <input type="text" id="hqSmsCodeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="SMSの確認コード" />
+          </label>
+          <button type="button" class="primary" id="verifyHqSmsBtn">確認してログイン</button>
+          <button type="button" class="secondary" id="cancelHqSmsBtn">やり直す</button>
+        </div>
+        <p id="hqSmsMsg" style="font-size:0.86rem; color:#c53030;"></p>
+      </div>
       <p id="lineAuthStatus" style="font-size:0.86rem; margin:6px 0 0 0;">LINE認証を確認しています…</p>
       <p id="loginMsg" style="color:#c53030; font-size:0.86rem; margin:6px 0 0 0;"></p>
     </section>
@@ -449,7 +461,7 @@
       <!-- Tab 6: Role & Account Registration -->
       <div id="tab-roles" class="tab-panel card">
         <h2 style="margin-top:0;">新規役職・アカウント登録（本部・受付・講師・生徒・保護者）</h2>
-        <p style="font-size:0.86rem;">各役職のログインアカウントを発行・管理できます。初回ログイン時にはパスワード変更が必須となります。</p>
+        <p style="font-size:0.86rem;">各役職のログインアカウントを発行・管理できます。<strong>本部IDは携帯電話番号の登録が必須で、ログイン時にSMS 2要素認証を行います。</strong>本部権限では本部IDの作成・電話番号変更・有効／無効切替・削除ができます。</p>
 
         <div class="card" style="background:#f8fafc; margin-bottom:14px; display:block !important;">
           <h3 style="margin-top:0; font-size:0.98rem;">新規アカウント登録</h3>
@@ -484,7 +496,10 @@
               </select>
             </label>
             <label>初期パスワード
-              <input type="password" id="newAccPassword" placeholder="未入力時は grit2026" style="width:155px;" />
+              <input type="password" id="newAccPassword" placeholder="初期パスワード" style="width:155px;" />
+            </label>
+            <label>本部ID用携帯電話番号（本部のみ必須・国内形式から自動変換）
+              <input type="tel" id="newAccPhoneNumber" placeholder="09012345678 → +819012345678" style="width:190px;" />
             </label>
             <label>紐づけ生徒氏名（生徒・保護者）
               <input type="text" id="newAccLinkedStudent" list="masterStudentNamesList" placeholder="例: アダチ　ユウト（足立　悠帆）" style="width:220px;" />
@@ -547,6 +562,7 @@
                 <th>氏名・表示名</th>
                 <th>役職</th>
                 <th>所属支部</th>
+                <th>本部SMS携帯番号</th>
                 <th>紐づけ講師／生徒</th>
                 <th>LINE本人確認</th>
                 <th>状態</th>

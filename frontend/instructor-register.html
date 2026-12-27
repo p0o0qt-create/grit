@@ -1,0 +1,83 @@
+<section id="instructor-register-panel" class="card">
+  <div class="panel-header">
+    <h2>講師登録</h2>
+    <span class="badge">accounts / instructor</span>
+  </div>
+
+  <form id="instructor-register-form">
+    <div class="form-row two-col">
+      <div>
+        <label for="inst-name">氏名 <span class="req">*</span></label>
+        <input type="text" id="inst-name" required placeholder="例：山田 太郎" />
+      </div>
+      <div>
+        <label for="inst-email">メールアドレス（ログイン用） <span class="req">*</span></label>
+        <input type="email" id="inst-email" required placeholder="teacher@example.com" />
+      </div>
+    </div>
+
+    <div class="form-row two-col">
+      <div>
+        <label for="inst-employment-status">在籍・稼働状態 <span class="req">*</span></label>
+        <select id="inst-employment-status" required>
+          <option value="active">在籍中（稼働可）</option>
+          <option value="leave">休職中（LINE送信対象外）</option>
+          <option value="retired">退職済（LINE送信対象外）</option>
+        </select>
+      </div>
+      <div>
+        <label for="inst-approval-status">登録承認状態</label>
+        <select id="inst-approval-status">
+          <option value="approved">承認済</option>
+          <option value="pending">承認待ち</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label>担当可能科目（科目割・月次原本との整合用）</label>
+      <div class="checkbox-inline" id="inst-subjects">
+        <label><input type="checkbox" value="英語" /> 英語</label>
+        <label><input type="checkbox" value="数学" /> 数学</label>
+        <label><input type="checkbox" value="国語" /> 国語</label>
+        <label><input type="checkbox" value="理科" /> 理科</label>
+        <label><input type="checkbox" value="社会" /> 社会</label>
+      </div>
+    </div>
+
+    <div class="form-row two-col">
+      <div>
+        <label for="inst-line-status">LINE連携状態</label>
+        <select id="inst-line-status">
+          <option value="unlinked">未連携</option>
+          <option value="pending">連携待ち</option>
+          <option value="linked">連携済</option>
+          <option value="blocked">ブロック・停止</option>
+        </select>
+      </div>
+      <div>
+        <label for="inst-line-user-id">LINE User ID（任意・連携済時）</label>
+        <input type="text" id="inst-line-user-id" placeholder="Uxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" />
+      </div>
+    </div>
+
+    <div class="form-row two-col">
+      <div class="checkbox-inline">
+        <label>
+          <input type="checkbox" id="inst-receive-hq-push" checked />
+          本部指示のLINE Pushを受信する
+        </label>
+      </div>
+      <div>
+        <label for="inst-fallback-note">代替連絡先・メモ（未連携時）</label>
+        <input type="text" id="inst-fallback-note" placeholder="例：電話連絡 / 教室PCで口頭伝達" />
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" id="btn-create-instructor" class="btn-primary">講師を登録</button>
+    </div>
+  </form>
+
+  <div id="inst-register-result" class="result-area" hidden></div>
+</section>

@@ -1,0 +1,29 @@
+<section id="csv-import-panel" class="card">
+  <div class="panel-header">
+    <h2>CSV一括取込</h2>
+    <span class="badge">Dry-Run / Idempotent</span>
+  </div>
+
+  <div class="form-row two-col">
+    <div>
+      <label for="csv-import-type">取込種別 <span class="req">*</span></label>
+      <select id="csv-import-type">
+        <option value="instructors_csv">講師マスタ（一括登録・更新）</option>
+        <option value="schedules_csv">月次スケジュール割当</option>
+        <option value="bank_csv">銀行入金CSV（未入金照合）</option>
+      </select>
+    </div>
+    <div>
+      <label for="csv-file-input">CSVファイル <span class="req">*</span></label>
+      <input type="file" id="csv-file-input" accept=".csv,text/csv" />
+    </div>
+  </div>
+
+  <div class="form-actions">
+    <button type="button" id="btn-csv-preview" class="btn-secondary">検証・プレビュー</button>
+    <button type="button" id="btn-csv-commit" class="btn-primary" disabled>確定して取込</button>
+  </div>
+
+  <div id="csv-import-summary" class="result-area" hidden></div>
+  <div id="csv-import-errors" class="result-area" hidden></div>
+</section>

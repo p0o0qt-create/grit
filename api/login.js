@@ -20,6 +20,7 @@ import {
   claimLineIdentity,
 } from './_utils.js';
 import { verifyLineIdToken } from '../lib/line-auth.js';
+import { createHqSmsChallenge, maskPhone, normalizeE164Phone, sendHqSmsCode } from '../lib/hq-sms.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -65,6 +66,7 @@ export default async function handler(req, res) {
         passwordHash: hashPassword(bootstrapPassword),
         mustChangePassword: true,
         status: '有効',
+        phoneNumber: normalizeE164Phone(process.env.INITIAL_ADMIN_PHONE || ''),
         bootstrappedAt: new Date().toISOString(),
       });
       console.warn(
@@ -142,6 +144,44 @@ export default async function handler(req, res) {
       return sendJson(res, 401, {
         ok: false,
         error: 'IDまたはパスワードが正しくありません',
+      });
+    }
+
+    // HQ accounts must complete a separate SMS factor before a session is issued.
+    if (account.role === 'hq') {
+      const phone = normalizeE164Phone(account.phoneNumber || '');
+      if (!phone) {
+        await writeAuditLog({ action: 'HQ_LOGIN_BLOCKED_NO_PHONE', accountId: account.id, ip: getClientIp(req) });
+        return sendJson(res, 403, { ok: false, error: '本部IDに携帯電話番号が登録されていません。本部管理者に電話番号の登録を依頼してください。' });
+      }
+      const smsSendRateKey = `hq-sms-send:${account.id || account.loginId}`;
+      const smsSendRate = await checkLoginRateLimit(smsSendRateKey);
+      if (smsSendRate.locked) {
+        return sendJson(res, 429, { ok: false, error: `SMS送信回数が上限に達しました。${smsSendRate.remainingSec || 0}秒後に再試行してください。` });
+      }
+      await recordLoginFailure(smsSendRateKey, 5);
+      const smsResult = await sendHqSmsCode(phone);
+      if (!smsResult.ok) {
+        return sendJson(res, smsResult.code === 'SMS_NOT_CONFIGURED' ? 503 : 502, {
+          ok: false,
+          error: smsResult.code === 'SMS_NOT_CONFIGURED' ? 'SMS認証サービスが未設定です。管理者へお問い合わせください。' : 'SMSを送信できませんでした。時間をおいて再試行してください。',
+        });
+      }
+      const challenge = createHqSmsChallenge({ accountId: account.id || account.loginId, phone, lineUserId: lineIdentity.lineUserId });
+      const challengeId = crypto.createHash('sha256').update(challenge.payload.nonce).digest('hex');
+      await saveDoc('hq_sms_challenges', challengeId, {
+        accountId: account.id || account.loginId,
+        expiresAt: new Date(challenge.payload.exp * 1000).toISOString(),
+        usedAt: null,
+      });
+      await clearLoginFailures(rateKey);
+      await writeAuditLog({ action: 'HQ_LOGIN_SMS_SENT', accountId: account.id, ip: getClientIp(req) });
+      return sendJson(res, 200, {
+        ok: true,
+        requiresSmsVerification: true,
+        challengeToken: challenge.token,
+        maskedPhone: maskPhone(phone),
+        message: `登録済み携帯電話番号 ${maskPhone(phone)} に確認コードを送信しました。`,
       });
     }
 
