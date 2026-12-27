@@ -3,831 +3,182 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GRIT指導学院 統合管理システム</title>
-  <link rel="stylesheet" href="/assets/styles.css">
+  <title>GRIT指導学院 管理ポータル</title>
+  <link rel="stylesheet" href="/assets/hq-instruction.css" />
+  <link rel="stylesheet" href="/assets/monthly-schedule-table.css" />
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --border: #d9dee6;
+      --text: #18202a;
+      --muted: #5a6577;
+      --accent: #1f4e78;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    [data-view] { display: none; }
+    [data-view].is-active { display: block; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .container { max-width: 1080px; margin: 24px auto; padding: 0 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+    }
+    .role-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #e8eff6;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    button {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  </style>
 </head>
 <body>
-  <header>
-    <h1>GRIT指導学院 業務管理システム（Firestore永続化・LINE連携）</h1>
-    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      <span id="storageBadge" class="badge">DB: 確認中...</span>
-      <span id="userBadge" class="badge">未ログイン</span>
-      <button type="button" id="headerChangePwBtn" class="secondary hidden" style="padding:4px 10px; font-size:0.8rem;">パスワード変更</button>
-      <button type="button" id="logoutBtn" class="danger hidden" style="padding:4px 10px; font-size:0.8rem;">ログアウト</button>
+  <header class="topbar">
+    <div>
+      <strong>GRIT指導学院</strong>
+      <span id="role-badge" class="role-badge" hidden>未ログイン</span>
+    </div>
+    <div class="actions">
+      <button id="logout-btn" type="button" hidden>ログアウト</button>
     </div>
   </header>
 
-  <main>
-    <!-- Login Panel -->
-    <section id="loginSection" class="card">
-      <h2>ログイン</h2>
-      <form id="loginForm" autocomplete="on" onsubmit="return false;">
-        <div class="toolbar">
-          <label>ログインID
-            <input type="text" id="loginIdInput" name="username" autocomplete="username" placeholder="ログインIDを入力" required />
-          </label>
-          <label>パスワード
-            <input type="password" id="passwordInput" name="password" autocomplete="current-password" placeholder="パスワードを入力" required />
-          </label>
-          <label style="flex-direction:row; align-items:center; gap:5px; font-size:0.82rem; padding-bottom:6px;">
-            <input type="checkbox" id="toggleLoginPwShow" /> パスワードを表示
-          </label>
-          <button type="submit" class="primary" id="loginBtn">ログイン</button>
-        </div>
+  <main class="container">
+    <section id="view-login" data-view="login" class="card is-active">
+      <h1>ログイン</h1>
+      <form id="login-form">
+        <label>ID <input name="userId" type="text" required /></label>
+        <label>パスワード <input name="password" type="password" required /></label>
+        <button class="primary" type="submit">ログイン</button>
       </form>
-      <div id="hqSmsPanel" class="card hidden" style="background:#f0f7ff; margin-top:12px;">
-        <h3 style="margin:0 0 6px 0;">本部ID SMS 2要素認証</h3>
-        <p id="hqSmsHint" style="font-size:0.86rem;">登録済み携帯電話番号へ確認コードを送信しました。</p>
-        <div class="toolbar">
-          <label>SMS確認コード
-            <input type="text" id="hqSmsCodeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="SMSの確認コード" />
-          </label>
-          <button type="button" class="primary" id="verifyHqSmsBtn">確認してログイン</button>
-          <button type="button" class="secondary" id="cancelHqSmsBtn">やり直す</button>
-        </div>
-        <p id="hqSmsMsg" style="font-size:0.86rem; color:#c53030;"></p>
-      </div>
-      <p id="lineAuthStatus" style="font-size:0.86rem; margin:6px 0 0 0;">LINE認証を確認しています…</p>
-      <p id="loginMsg" style="color:#c53030; font-size:0.86rem; margin:6px 0 0 0;"></p>
+      <p id="login-error" role="alert" hidden></p>
     </section>
 
-    <!-- Forced / User Password Change Panel -->
-    <section id="forcePasswordChangeSection" class="card hidden" style="border:2px solid #dd6b20; background:#fffaf0;">
-      <h2 id="pwChangeTitle" style="margin-top:0; color:#9c4221;">パスワードの変更</h2>
-      <p id="pwChangeDesc" style="font-size:0.86rem; color:#4a5568; margin-top:0;">
-        セキュリティ保護のため、新しいパスワード（10文字以上・英字と数字を含む）を設定してください。変更完了後、既存の他端末セッションは自動的に無効化されます。
-      </p>
-      <form id="changePasswordForm" onsubmit="return false;">
-        <div class="toolbar">
-          <label>現在のパスワード
-            <input type="password" id="currentPwInput" autocomplete="current-password" placeholder="現在のパスワード" />
-          </label>
-          <label>新しいパスワード（10文字以上・英数字混在）
-            <input type="password" id="newPwInput" autocomplete="new-password" placeholder="新しいパスワード" />
-          </label>
-          <label>新しいパスワード（確認）
-            <input type="password" id="confirmNewPwInput" autocomplete="new-password" placeholder="もう一度入力" />
-          </label>
-          <button type="submit" class="primary" id="submitChangePwBtn">パスワードを変更して続行</button>
-          <button type="button" class="secondary hidden" id="cancelChangePwBtn">キャンセル</button>
-        </div>
-      </form>
-      <p id="pwChangeMsg" style="color:#c53030; font-size:0.86rem; margin:6px 0 0 0;"></p>
+    <section id="view-student" data-view="student" class="card" hidden>
+      <h2>生徒ホーム</h2>
+      <p>時間割・振替申請・指導報告書を確認できます。</p>
     </section>
 
-    <!-- First-Time Registration Panel (Shown on initial screen before login) -->
-    <section id="firstTimeRegistrationSection" class="card">
-      <h2 style="margin-top:0;">初めての方へ（LINE認証必須・新規登録申請）</h2>
-      <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:12px 14px; margin-bottom:14px; font-size:0.86rem; line-height:1.6;">
-        <strong>【必要事項】</strong>
-        <ul style="margin:6px 0 10px 18px; padding:0;">
-          <li>対象役職：<strong>講師・生徒・保護者</strong>（該当する役職を選択してください）</li>
-          <li>希望ログインID・氏名（カナ等）・<strong>氏名（漢字）</strong>・所属支部・紐づけ生徒氏名（生徒・保護者）</li>
-          <li><strong>LINE認証必須</strong>：LINEアプリまたはLINEログインで本人認証します。認証済みのLINEアカウントがGRITアカウントに一意に連携されます。</li>
-        </ul>
-        <strong style="color:#c53030;">【注意喚起・相互確認制について】</strong>
-        <ul style="margin:6px 0 0 18px; padding:0;">
-          <li>新規登録は<strong>相互確認制</strong>です。申請直後は「承認待ち」となり、本部との相互確認・承認完了後にログインが可能になります。</li>
-          <li>LINE認証とLINE公式アカウントの友だち登録は別の状態です。友だち登録・ブロック解除が行われていない場合、通知が届かないことがあります。</li>
-          <li>氏名（漢字）や紐づけ氏名の誤りがある場合、リスト表示や対象照合が正しく行われないことがあります。</li>
-        </ul>
-      </div>
-
-      <div class="toolbar">
-        <label>役職区分
-          <select id="selfRegRole">
-            <option value="student">生徒（student）</option>
-            <option value="parent">保護者（parent）</option>
-            <option value="teacher">講師（teacher）</option>
-          </select>
-        </label>
-        <label>希望ログインID
-          <input type="text" id="selfRegLoginId" placeholder="例: stu_tanaka01" style="width:165px;" />
-        </label>
-        <label>氏名・表示名（カナ等）
-          <input type="text" id="selfRegName" placeholder="例: タナカ　ハナコ" style="width:175px;" />
-        </label>
-        <label>氏名（漢字・必須）
-          <input type="text" id="selfRegKanjiName" placeholder="例: 田中　花子" style="width:175px;" />
-        </label>
-        <label>所属支部
-          <select id="selfRegBranch">
-            <option value="亀岡">亀岡</option>
-            <option value="長岡京">長岡京</option>
-            <option value="桂">桂</option>
-            <option value="太秦">太秦</option>
-            <option value="向日">向日</option>
-            <option value="伏見">伏見</option>
-            <option value="家庭教師">家庭教師</option>
-            <option value="高槻">高槻</option>
-          </select>
-        </label>
-        <label>紐づけ生徒氏名（生徒・保護者）
-          <input type="text" id="selfRegLinkedStudent" placeholder="例: アダチ　ユウト（足立　悠帆）" style="width:210px;" />
-        </label>
-        <label>希望パスワード
-          <input type="password" id="selfRegPassword" style="width:155px;" />
-        </label>
-      </div>
-
-      <p class="muted" style="font-size:0.86rem;">この申請フォームはLINE認証済みの場合のみ送信できます。LINE User IDの入力・自己申告は不要です。</p>
-
-      <div style="margin:10px 0 12px 0;">
-        <label style="flex-direction:row; align-items:center; gap:8px; font-weight:600; cursor:pointer;">
-          <input type="checkbox" id="selfRegAgreeCheck" />
-          上記の必要事項および注意喚起（相互確認制・LINE認証必須）を確認し、同意して新規登録を申請します。
-        </label>
-      </div>
-
-      <button class="primary" id="selfRegisterBtn">必要事項を確認して新規登録を申請（相互確認・承認待ち）</button>
-      <p id="selfRegMsg" style="margin:10px 0 0 0; font-size:0.88rem; font-weight:600;"></p>
+    <section id="view-parent" data-view="parent" class="card" hidden>
+      <h2>保護者ホーム</h2>
+      <p>お子さまのスケジュール・出欠・請求状況を確認できます。</p>
     </section>
 
-    <!-- App Workspace -->
-    <section id="workspaceSection" class="hidden">
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="tab-monthly">1. 月次スケジュール（1日〜末日・個別変更）</button>
-        <button class="tab-btn" data-tab="tab-reschedule">2. 欠席申請・振替管理＆LINE通知</button>
-        <button class="tab-btn" data-tab="tab-quota">3. 生徒別 月間コマ数設定</button>
-        <button class="tab-btn" data-tab="tab-defaults">4. 月次デフォルト原本（講師×生徒紐づけ）</button>
-        <button class="tab-btn" data-tab="tab-csv">5. 口座情報CSVインポート＆未入金リスト</button>
-        <button class="tab-btn" data-tab="tab-roles">6. 新規役職・アカウント登録</button>
-        <button class="tab-btn" data-tab="tab-reports">7. 指導報告書・24h未提出リスト・履歴</button>
-      </div>
-
-      <!-- Tab 1: Monthly Schedule -->
-      <div id="tab-monthly" class="tab-panel active card">
-        <div class="toolbar">
-          <label>対象年月<input type="month" id="targetYearMonth" value="2026-11" /></label>
-          <label>支部フィルタ
-            <select id="filterBranch"><option value="">全支部</option></select>
-          </label>
-          <label>曜日フィルタ
-            <select id="filterWeekday">
-              <option value="">全曜日</option>
-              <option value="月曜日">月</option>
-              <option value="火曜日">火</option>
-              <option value="水曜日">水</option>
-              <option value="木曜日">木</option>
-              <option value="金曜日">金</option>
-              <option value="土曜日">土</option>
-              <option value="日曜日">日</option>
-            </select>
-          </label>
-          <label>担当講師フィルタ
-            <select id="filterTeacher"><option value="">全講師</option></select>
-          </label>
-          <label>枠種別フィルタ
-            <select id="filterSlotType">
-              <option value="">すべて（授業・空き）</option>
-              <option value="occupied">授業枠のみ</option>
-              <option value="vacant">空き枠のみ</option>
-            </select>
-          </label>
-          <label>キーワード検索（生徒・学校・科目・指示）
-            <input type="text" id="filterKeyword" placeholder="例: 亀岡 / 中3 / 数学 / 指示" />
-          </label>
-          <button class="secondary" id="resetFiltersBtn">フィルタ解除</button>
-          <button class="primary" id="reloadMonthBtn">月初から再展開・読込</button>
-          <button class="success" id="saveAllSchedulesBtn">月次データをDB保存</button>
-        </div>
-        <div id="monthSummaryText" style="font-size:0.88rem; margin-bottom:8px;"></div>
-        <div class="table-wrap">
-          <table class="kamoku-table">
-            <thead>
-              <tr>
-                <th>日</th>
-                <th>曜日</th>
-                <th>支部</th>
-                <th>コマ</th>
-                <th>担当講師</th>
-                <th>生徒氏名</th>
-                <th>学年・学校</th>
-                <th>科目</th>
-                <th>本部指示</th>
-                <th>状態</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="monthlyTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Tab 2: Absence & Reschedule -->
-      <div id="tab-reschedule" class="tab-panel card">
-        <h2>欠席申請＆振替枠割り当て（LINE連携先通知・講師空き枠）</h2>
-        <div class="grid-2">
-          <div class="card">
-            <h3>欠席申請の登録（LINE連携先へ通知）</h3>
-            <label>対象コマ（当月スケジュール）
-              <select id="absenceTargetScheduleSelect"></select>
-            </label>
-            <label style="margin-top:8px;">通知先（LINE連携済みアカウント）
-              <select id="absenceNotifyFriendSelect">
-                <option value="AUTO_LINKED">自動選択（該当生徒・保護者・担当講師・受付・本部の友だち登録先）</option>
-              </select>
-            </label>
-            <label style="margin-top:8px;">欠席理由
-              <input type="text" id="absenceReasonInput" placeholder="体調不良・学校行事など" />
-            </label>
-            <button class="danger" id="submitAbsenceBtn" style="margin-top:10px;">欠席申請を登録＆LINE連携先へ通知</button>
-          </div>
-
-          <div class="card">
-            <h3>振替枠の確定＆LINE連携先通知</h3>
-            <label>欠席生徒（振替残日数付きリスト）
-              <select id="absentStudentDropdown"></select>
-            </label>
-            <div class="toolbar" style="margin-top:8px;">
-              <label>振替日<input type="date" id="rescheduleDateInput" value="2026-11-30" /></label>
-              <label>支部
-                <select id="rescheduleBranchSelect"></select>
-              </label>
-              <label>時間帯（コマ）
-                <select id="rescheduleSlotSelect">
-                  <option>14:30-15:50</option><option>15:00-16:20</option><option>16:40-18:00</option>
-                  <option>16:50-18:10</option><option>17:10-18:30</option><option>17:30-18:50</option>
-                  <option>18:00-19:20</option><option>18:30-19:50</option><option>18:45-20:05</option>
-                  <option selected>19:00-20:20</option><option>19:30-20:50</option>
-                  <option>20:00-21:20</option><option>20:30-21:50</option>
-                </select>
-              </label>
-            </div>
-            <label>講師空き枠（該当日時・支部の空き講師ドロップダウン）
-              <select id="availableTeacherDropdown"></select>
-            </label>
-            <label style="margin-top:8px;">通知先（LINE連携済みアカウント）
-              <select id="targetLineFriendSelect">
-                <option value="AUTO_LINKED">自動選択（該当生徒・保護者・担当講師の友だち登録先）</option>
-              </select>
-            </label>
-            <button class="success" id="confirmRescheduleBtn" style="margin-top:10px;">振替確定＆LINE連携先へ通知送信</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 3: Student Monthly Quota -->
-      <div id="tab-quota" class="tab-panel card">
-        <h2>生徒ごとの月間コマ数設定</h2>
-        <div class="toolbar">
-          <label>支部絞り込み
-            <select id="quotaFilterBranch"><option value="">全支部</option></select>
-          </label>
-          <label>在籍区分
-            <select id="quotaFilterStatus">
-              <option value="在籍中">在籍中のみ</option>
-              <option value="ALL">全生徒（退会済含む）</option>
-            </select>
-          </label>
-          <label>生徒検索
-            <input type="text" id="quotaFilterKeyword" placeholder="生徒氏名で検索" />
-          </label>
-          <label>生徒選択
-            <select id="quotaStudentSelect" style="min-width:220px;"></select>
-          </label>
-          <label>設定コマ数（月）
-            <input type="number" id="quotaValueInput" min="0" max="60" value="4" style="width:90px;" />
-          </label>
-          <label style="flex-direction:row; align-items:center; gap:6px;">
-            <input type="checkbox" id="quotaOnlyThisMonth" checked />
-            選択中の月（<span id="quotaMonthLabel">2026-12</span>）のみ上書き
-          </label>
-          <button class="primary" id="saveStudentQuotaBtn">コマ数をDB保存</button>
-        </div>
-        <div id="quotaSummaryText" style="font-size:0.86rem; margin-bottom:8px;"></div>
-        <div class="table-wrap">
-          <table class="kamoku-table">
-            <thead>
-              <tr>
-                <th>支部</th>
-                <th>生徒氏名</th>
-                <th>学年</th>
-                <th>状態</th>
-                <th>基本月コマ数</th>
-                <th>当月有効コマ数</th>
-                <th>当月割当数</th>
-                <th>残枠</th>
-                <th>直接変更・保存</th>
-              </tr>
-            </thead>
-            <tbody id="quotaTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Tab 4: Default Assignments -->
-      <div id="tab-defaults" class="tab-panel card">
-        <h2>月次デフォルト原本（追加・変更・削除／講師・生徒リスト選択）</h2>
-        <p style="font-size:0.86rem;">原本の曜日・支部・時間帯・担当講師・生徒・科目を追加・変更・削除すると、翌月以降の月初展開に反映されます（生徒未割当時は「空き」を選択）。</p>
-
-        <div class="card" style="background:#f8fafc; margin-bottom:14px;">
-          <h3 style="margin-top:0; font-size:0.98rem;">新規デフォルト枠の追加</h3>
-          <div class="toolbar" style="margin-bottom:0;">
-            <label>曜日
-              <select id="newDefWeekday">
-                <option value="月曜日">月</option>
-                <option value="火曜日">火</option>
-                <option value="水曜日">水</option>
-                <option value="木曜日">木</option>
-                <option value="金曜日">金</option>
-                <option value="土曜日">土</option>
-                <option value="日曜日">日</option>
-              </select>
-            </label>
-            <label>支部
-              <select id="newDefBranch"></select>
-            </label>
-            <label>時間帯
-              <select id="newDefSlot">
-                <option>14:30-15:50</option>
-                <option>15:00-16:20</option>
-                <option>16:40-18:00</option>
-                <option>16:50-18:10</option>
-                <option>17:10-18:30</option>
-                <option>17:30-18:50</option>
-                <option>18:00-19:20</option>
-                <option>18:30-19:50</option>
-                <option>18:45-20:05</option>
-                <option selected>19:00-20:20</option>
-                <option>19:30-20:50</option>
-                <option>20:00-21:20</option>
-                <option>20:30-21:50</option>
-              </select>
-            </label>
-            <label>担当講師
-              <select id="newDefTeacher"></select>
-            </label>
-            <label>生徒氏名
-              <select id="newDefStudent"></select>
-            </label>
-            <label>学年
-              <input type="text" id="newDefGrade" placeholder="例: 中3" style="width:76px;" />
-            </label>
-            <label>学校名
-              <input type="text" id="newDefSchool" placeholder="例: 詳徳中" style="width:110px;" />
-            </label>
-            <label>科目
-              <input type="text" id="newDefSubject" placeholder="例: 英語・数学 / 空き枠" style="width:150px;" />
-            </label>
-            <button class="primary" id="addDefaultAssignmentBtn">原本に追加</button>
-          </div>
-        </div>
-
-        <div class="toolbar">
-          <label>原本・JSON取込
-            <input type="file" id="defaultJsonInput" accept=".json,application/json" />
-          </label>
-          <button class="primary" id="importDefaultJsonBtn">JSONを取り込んで原本保存</button>
-          <label>曜日絞り込み
-            <select id="defFilterWeekday">
-              <option value="">全曜日</option>
-              <option value="月曜日">月</option>
-              <option value="火曜日">火</option>
-              <option value="水曜日">水</option>
-              <option value="木曜日">木</option>
-              <option value="金曜日">金</option>
-              <option value="土曜日">土</option>
-              <option value="日曜日">日</option>
-            </select>
-          </label>
-          <label>支部絞り込み
-            <select id="defFilterBranch"><option value="">全支部</option></select>
-          </label>
-          <label>講師絞り込み
-            <select id="defFilterTeacher"><option value="">全講師</option></select>
-          </label>
-          <label>生徒絞り込み
-            <select id="defFilterStudent"><option value="">全生徒・空き</option></select>
-          </label>
-          <label>検索
-            <input type="text" id="defFilterKeyword" placeholder="生徒・講師・科目など" />
-          </label>
-          <button class="secondary" id="resetDefFiltersBtn">絞り込み解除</button>
-        </div>
-
-        <div id="defaultSummaryText" style="font-size:0.86rem; margin-bottom:8px;"></div>
-
-        <div class="table-wrap">
-          <table class="kamoku-table">
-            <thead>
-              <tr>
-                <th>順</th>
-                <th>曜日</th>
-                <th>支部</th>
-                <th>時間帯</th>
-                <th>デフォルト担当講師</th>
-                <th>生徒氏名</th>
-                <th>学年・学校</th>
-                <th>科目</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="defaultTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Tab 5: Bank CSV Import & Unpaid List -->
-      <div id="tab-csv" class="tab-panel card">
-        <h2>口座情報CSVインポート → 未入金リスト反映</h2>
-        <p style="font-size:0.86rem;">銀行・収納代行CSV（ヘッダ例: <code>引落日,口座名義,請求金額,入金額,結果</code>）を選択して消込を行います。</p>
-        <div class="toolbar">
-          <input type="file" id="bankCsvInput" accept=".csv,text/csv" />
-          <button class="primary" id="importCsvBtn">CSVを取り込んで未入金リストを更新</button>
-        </div>
-        <div id="unpaidSummary" style="font-weight:600; margin:8px 0;"></div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>対象月</th>
-                <th>支部</th>
-                <th>生徒氏名</th>
-                <th>対象保護者</th>
-                <th>請求額</th>
-                <th>入金額</th>
-                <th>未入金額</th>
-                <th>状態</th>
-                <th>CSV結果備考</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="unpaidTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Tab 6: Role & Account Registration -->
-      <div id="tab-roles" class="tab-panel card">
-        <h2 style="margin-top:0;">新規役職・アカウント登録（本部・受付・講師・生徒・保護者）</h2>
-        <p style="font-size:0.86rem;">各役職のログインアカウントを発行・管理できます。<strong>本部IDは携帯電話番号の登録が必須で、ログイン時にSMS 2要素認証を行います。</strong>本部権限では本部IDの作成・電話番号変更・有効／無効切替・削除ができます。</p>
-
-        <div class="card" style="background:#f8fafc; margin-bottom:14px; display:block !important;">
-          <h3 style="margin-top:0; font-size:0.98rem;">新規アカウント登録</h3>
-          <div class="toolbar" style="margin-bottom:0; display:flex !important;">
-            <label>役職
-              <select id="newAccRole">
-                <option value="hq">本部（hq）</option>
-                <option value="reception">受付担当スタッフ（reception）</option>
-                <option value="teacher" selected>講師（teacher）</option>
-                <option value="student">生徒（student）</option>
-                <option value="parent">保護者（parent）</option>
-              </select>
-            </label>
-            <label>ログインID
-              <input type="text" id="newAccLoginId" placeholder="例: teacher_suzuki" style="width:160px;" />
-            </label>
-            <label>氏名・表示名
-              <input type="text" id="newAccName" placeholder="例: スズキ　タロウ" style="width:180px;" />
-            </label>
-            <label>所属支部・区分
-              <select id="newAccBranch">
-                <option value="本部">本部</option>
-                <option value="全支部">全支部</option>
-                <option value="亀岡">亀岡</option>
-                <option value="長岡京">長岡京</option>
-                <option value="桂">桂</option>
-                <option value="太秦">太秦</option>
-                <option value="向日">向日</option>
-                <option value="伏見">伏見</option>
-                <option value="家庭教師">家庭教師</option>
-                <option value="高槻">高槻</option>
-              </select>
-            </label>
-            <label>初期パスワード
-              <input type="password" id="newAccPassword" placeholder="初期パスワード" style="width:155px;" />
-            </label>
-            <label>本部ID用携帯電話番号（本部のみ必須・国内形式から自動変換）
-              <input type="tel" id="newAccPhoneNumber" placeholder="09012345678 → +819012345678" style="width:190px;" />
-            </label>
-            <label>紐づけ生徒氏名（生徒・保護者）
-              <input type="text" id="newAccLinkedStudent" list="masterStudentNamesList" placeholder="例: アダチ　ユウト（足立　悠帆）" style="width:220px;" />
-            </label>
-            <label>紐づけ講師氏名（講師）
-              <input type="text" id="newAccLinkedTeacher" list="masterTeacherNamesList" placeholder="例: イノウエ　カナコ" style="width:180px;" />
-            </label>
-            <p class="muted" style="font-size:0.82rem; margin:0;">LINE連携は本人がLIFF認証付きで初回ログインした際に安全に設定されます。</p>
-            <datalist id="masterStudentNamesList"></datalist>
-            <datalist id="masterTeacherNamesList"></datalist>
-            <button class="primary" id="createAccountBtn">役職アカウントを登録</button>
-          </div>
-        </div>
-
-        <div class="toolbar" style="display:flex !important;">
-          <label>役職絞り込み
-            <select id="accFilterRole">
-              <option value="">全役職</option>
-              <option value="hq">本部（hq）</option>
-              <option value="reception">受付（reception）</option>
-              <option value="teacher">講師（teacher）</option>
-              <option value="student">生徒（student）</option>
-              <option value="parent">保護者（parent）</option>
-            </select>
-          </label>
-          <button class="secondary" id="reloadAccountsBtn">アカウント一覧を更新</button>
-        </div>
-
-        <div id="deleteAccountFormCard" class="card" style="background:#fff5f5; border:1px solid #feb2b2; margin-bottom:14px; display:block !important;">
-          <h3 style="margin-top:0; font-size:0.98rem; color:#c53030;">アカウント削除フォーム（退会・削除・データ反映）</h3>
-          <p style="font-size:0.84rem; margin:0 0 10px 0; color:#4a5568;">
-            削除対象アカウントを選択すると、未入金リストの有無を自動確認し、削除と同時にアカウント一覧・生徒/保護者一覧・コマ数設定リストへ確実に反映します。
-          </p>
-          <div class="toolbar" style="margin-bottom:8px; display:flex !important;">
-            <label>削除対象アカウント
-              <select id="deleteTargetAccountSelect" style="min-width:260px;">
-                <option value="">対象アカウントを選択してください</option>
-              </select>
-            </label>
-            <label>削除・退会理由（任意）
-              <input type="text" id="deleteAccountReason" placeholder="例: 退会手続き完了 / 重複登録整理" style="width:240px;" />
-            </label>
-          </div>
-          <div id="deleteAccountUnpaidNotice" style="font-size:0.84rem; color:#c53030; font-weight:600; margin-bottom:8px;"></div>
-          <div style="margin-bottom:10px;">
-            <label style="flex-direction:row; align-items:center; gap:8px; font-weight:600; cursor:pointer; margin:0;">
-              <input type="checkbox" id="deleteAccountConfirmCheck" />
-              対象アカウントを削除し、関連リスト・コマ数設定へ反映することに同意します。
-            </label>
-          </div>
-          <button class="danger" id="submitDeleteAccountBtn">選択したアカウントを削除してデータへ反映</button>
-          <p id="deleteAccountFormMsg" style="margin:8px 0 0 0; font-size:0.86rem; font-weight:600;"></p>
-        </div>
-
-        <div class="table-wrap" style="display:block !important;">
-          <table class="kamoku-table">
-            <thead>
-              <tr>
-                <th>ログインID</th>
-                <th>氏名・表示名</th>
-                <th>役職</th>
-                <th>所属支部</th>
-                <th>本部SMS携帯番号</th>
-                <th>紐づけ講師／生徒</th>
-                <th>LINE本人確認</th>
-                <th>状態</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="accountsTableBody"></tbody>
-          </table>
-        </div>
-
-        <div class="card" style="background:#f8fafc; margin-top:16px; margin-bottom:0;">
-          <h3 style="margin-top:0; font-size:0.98rem;">生徒・保護者 登録状況一覧（紐づけ確認）</h3>
-          <div class="table-wrap" style="max-height:260px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>区分</th>
-                  <th>ログインID</th>
-                  <th>氏名・表示名</th>
-                  <th>所属支部</th>
-                  <th>紐づけ対象（生徒／保護者）</th>
-                  <th>LINE本人確認</th>
-                  <th>承認状態</th>
-                </tr>
-              </thead>
-              <tbody id="studentParentRosterBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 7: Lesson Report Submission, 24h Unsubmitted List & History -->
-      <div id="tab-reports" class="tab-panel card">
-        <h2 style="margin-top:0;">指導報告書提出（授業終了後24時間以内）・未提出リスト・履歴</h2>
-        <p style="font-size:0.86rem; color:#4a5568; margin-top:0;">
-          講師・本部アカウントは授業終了後24時間以内に指導報告書を提出してください。24時間超過で未提出の場合は「未提出リスト」へ自動反映され、提出時には該当生徒・保護者・本部へ通知されます。
-        </p>
-
-        <div class="card" style="background:#fff5f5; border:1px solid #feb2b2; margin-bottom:14px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-            <h3 style="margin:0; font-size:1rem; color:#c53030;">24時間超過・指導報告書 未提出リスト（自動更新）</h3>
-            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-              <span id="hqUnsubmittedSummary" style="font-weight:700; color:#c53030; font-size:0.88rem;"></span>
-              <button class="danger" id="hqBulkDeleteUnsubBtn">一括削除</button>
-            </div>
-          </div>
-          <div class="table-wrap" style="max-height:240px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>授業日</th>
-                  <th>曜日</th>
-                  <th>コマ</th>
-                  <th>支部</th>
-                  <th>担当講師</th>
-                  <th>生徒氏名</th>
-                  <th>科目</th>
-                  <th>提出期限（終了+24h）</th>
-                  <th>超過時間</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="hqUnsubmittedReportsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div id="hqReportFormContainer" style="margin-bottom:16px;"></div>
-
-        <div class="card" style="background:#fffaf0; border:1px solid #f6ad55; margin-bottom:14px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-            <h3 style="margin:0; font-size:1rem; color:#9c4221;">代行引継 履歴（本部保管・講師転送）</h3>
-            <span id="hqHandoverSummary" style="font-weight:700; color:#9c4221; font-size:0.86rem;"></span>
-          </div>
-          <p style="font-size:0.82rem; color:#4a5568; margin:0 0 8px 0;">
-            「代行引継」にチェックが入った指導報告書は本部履歴として保持されます。転送先講師を選択して「講師へ転送」を押すと対象講師へ通知・転送記録が反映されます。
-          </p>
-          <div class="table-wrap" style="max-height:240px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>授業日・コマ</th>
-                  <th>支部</th>
-                  <th>報告／担当講師</th>
-                  <th>生徒氏名</th>
-                  <th>引継内容（CL・宿題・メモ）</th>
-                  <th>転送先講師選択</th>
-                  <th>転送状態</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="hqHandoverHistoryBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="card" style="background:#f8fafc; margin-bottom:0;">
-          <div class="toolbar" style="justify-content:space-between;">
-            <h3 style="margin:0; font-size:1rem;">提出済み 指導報告書履歴（本部閲覧）</h3>
-            <label>生徒・講師・支部検索
-              <input type="text" id="hqReportHistoryFilter" placeholder="氏名・支部で絞り込み" style="width:200px;" />
-            </label>
-          </div>
-          <div class="table-wrap" style="max-height:320px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>授業日・コマ</th>
-                  <th>区分／支部</th>
-                  <th>担当講師</th>
-                  <th>生徒氏名</th>
-                  <th>CL内容①／評価</th>
-                  <th>CL内容②／評価</th>
-                  <th>宿題／確認</th>
-                  <th>メモ・コメント</th>
-                  <th>チェック／提出日時</th>
-                </tr>
-              </thead>
-              <tbody id="hqReportHistoryBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+    <section id="view-instructor" data-view="instructor" class="card" hidden>
+      <h2>講師ホーム</h2>
+      <p>担当コマ・指導報告書入力・出欠連絡を管理できます。</p>
     </section>
 
-    <!-- Dedicated Portal for Student / Parent / Teacher -->
-    <section id="rolePortalSection" class="hidden">
-      <div class="card">
-        <div class="toolbar" style="justify-content:space-between;">
-          <div>
-            <h2 id="portalTitle" style="margin:0 0 4px 0;">役職専用ポータル</h2>
-            <p id="portalSubtitle" style="margin:0; font-size:0.88rem; color:#4a5568;"></p>
-          </div>
-          <div class="toolbar" style="margin-bottom:0;">
-            <label>対象年月
-              <input type="month" id="portalYearMonth" value="2026-12" />
-            </label>
-            <button class="primary" id="portalReloadBtn">表示を更新</button>
-          </div>
-        </div>
-      </div>
+    <section id="view-reception" data-view="reception" class="card" hidden>
+      <h2>受付スタッフホーム</h2>
+      <p>月次スケジュール生成・振替調整・窓口対応を行います。</p>
+    </section>
 
-      <div id="portalScheduleCard" class="card">
-        <h3 style="margin-top:0;">紐づいているスケジュール一覧</h3>
-        <div id="portalScheduleSummary" style="font-size:0.88rem; margin-bottom:8px;"></div>
-        <div class="table-wrap">
-          <table class="kamoku-table">
-            <thead>
-              <tr>
-                <th>日付</th>
-                <th>曜日</th>
-                <th>支部</th>
-                <th>コマ</th>
-                <th>担当講師</th>
-                <th>生徒氏名</th>
-                <th>科目</th>
-                <th>状態</th>
-              </tr>
-            </thead>
-            <tbody id="portalScheduleBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div id="portalAbsenceCard" class="card hidden">
-        <h3 style="margin-top:0;">欠席申請フォーム</h3>
-        <p style="font-size:0.86rem;">対象の授業を選択して欠席理由を入力すると、欠席申請が登録され振替対象として反映されます。</p>
-        <div class="toolbar">
-          <label style="min-width:340px;">欠席する授業コマ
-            <select id="portalAbsenceTargetSelect"></select>
-          </label>
-          <label style="min-width:240px;">欠席理由
-            <input type="text" id="portalAbsenceReasonInput" placeholder="例: 体調不良・学校行事など" />
-          </label>
-          <button class="danger" id="portalSubmitAbsenceBtn">欠席申請を送信</button>
-        </div>
-        <h4>提出済みの欠席申請履歴</h4>
-        <div class="table-wrap" style="max-height:220px;">
-          <table>
-            <thead>
-              <tr>
-                <th>申請日時</th>
-                <th>対象日・コマ</th>
-                <th>生徒氏名</th>
-                <th>欠席理由</th>
-                <th>状態</th>
-              </tr>
-            </thead>
-            <tbody id="portalAbsenceHistoryBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div id="portalTeacherReportCard" class="card hidden">
-        <h3 style="margin-top:0;">指導報告書提出（授業終了後24時間以内）＆未提出リスト</h3>
-        <div style="background:#fff5f5; border:1px solid #feb2b2; border-radius:6px; padding:10px; margin-bottom:12px;">
-          <strong style="color:#c53030; font-size:0.9rem;">あなたの24時間超過・未提出授業リスト</strong>
-          <div id="portalUnsubmittedSummary" style="font-size:0.84rem; font-weight:600; color:#c53030; margin:4px 0 8px 0;"></div>
-          <div class="table-wrap" style="max-height:190px;">
-            <table>
-              <thead>
-                <tr>
-                  <th>授業日</th>
-                  <th>コマ</th>
-                  <th>支部</th>
-                  <th>生徒氏名</th>
-                  <th>科目</th>
-                  <th>提出期限</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="portalUnsubmittedBody"></tbody>
-            </table>
-          </div>
-        </div>
-        <div id="portalReportFormContainer"></div>
-      </div>
-
-      <div id="portalReportHistoryCard" class="card hidden">
-        <h3 style="margin-top:0;">指導報告書履歴（通知済みレポート一覧）</h3>
-        <div id="portalReportHistorySummary" style="font-weight:600; margin-bottom:8px; font-size:0.88rem;"></div>
-        <div class="table-wrap" style="max-height:320px;">
-          <table>
-            <thead>
-              <tr>
-                <th>授業日・コマ</th>
-                <th>区分／支部</th>
-                <th>担当講師</th>
-                <th>生徒氏名</th>
-                <th>CL内容①／評価</th>
-                <th>CL内容②／評価</th>
-                <th>宿題／確認</th>
-                <th>メモ・コメント</th>
-              </tr>
-            </thead>
-            <tbody id="portalReportHistoryBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div id="portalBillingCard" class="card hidden">
-        <h3 style="margin-top:0;">入金状態の確認</h3>
-        <div id="portalBillingSummary" style="font-weight:600; margin-bottom:8px;"></div>
-        <div class="table-wrap" style="max-height:280px;">
-          <table>
-            <thead>
-              <tr>
-                <th>対象月</th>
-                <th>支部</th>
-                <th>生徒氏名</th>
-                <th>請求額</th>
-                <th>入金額</th>
-                <th>未入金額</th>
-                <th>入金状態</th>
-                <th>備考</th>
-              </tr>
-            </thead>
-            <tbody id="portalBillingBody"></tbody>
-          </table>
-        </div>
-      </div>
+    <section id="view-hq" data-view="hq" class="card" hidden>
+      <h2>本部ホーム</h2>
+      <p>アカウント承認・銀行CSV照合・未入金リスト・LINE配信を管理します。</p>
     </section>
   </main>
 
-  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
-  <script type="module" src="/assets/app.js"></script>
+  <script type="module">
+    const ROLE_LABELS = {
+      student: '生徒',
+      parent: '保護者',
+      instructor: '講師',
+      reception: '受付スタッフ',
+      hq: '本部',
+    };
+
+    const views = Array.from(document.querySelectorAll('[data-view]'));
+    const roleBadge = document.getElementById('role-badge');
+    const logoutBtn = document.getElementById('logout-btn');
+    const loginForm = document.getElementById('login-form');
+    const loginError = document.getElementById('login-error');
+
+    function setView(role) {
+      const target = ROLE_LABELS[role] ? role : 'login';
+      for (const el of views) {
+        const active = el.dataset.view === target;
+        el.classList.toggle('is-active', active);
+        el.hidden = !active;
+      }
+      const isLoggedIn = target !== 'login';
+      roleBadge.hidden = !isLoggedIn;
+      logoutBtn.hidden = !isLoggedIn;
+      if (isLoggedIn) roleBadge.textContent = ROLE_LABELS[target];
+    }
+
+    async function initSession() {
+      setView('login');
+      try {
+        const res = await fetch('/api/accounts?me=1', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.role && ROLE_LABELS[data.role]) setView(data.role);
+      } catch (err) {
+        console.error('セッション確認に失敗:', err);
+        setView('login');
+      }
+    }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      loginError.hidden = true;
+      const payload = Object.fromEntries(new FormData(loginForm).entries());
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !ROLE_LABELS[data?.role]) {
+          throw new Error(data?.message || 'ログインに失敗しました');
+        }
+        setView(data.role);
+      } catch (err) {
+        loginError.textContent = err.message;
+        loginError.hidden = false;
+        setView('login');
+      }
+    });
+
+    logoutBtn.addEventListener('click', () => {
+      loginForm.reset();
+      setView('login');
+    });
+
+    document.addEventListener('DOMContentLoaded', initSession);
+  </script>
 </body>
 </html>

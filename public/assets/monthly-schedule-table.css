@@ -1,0 +1,38 @@
+/* 月次スケジュール一覧：色分け廃止・日付単位の交互背景色 */
+.schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.schedule-table th,
+.schedule-table td {
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.schedule-table thead th {
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+/* 日付単位の交互色 */
+.schedule-table tbody tr.date-band-even td {
+  background-color: #ffffff;
+}
+
+.schedule-table tbody tr.date-band-odd td {
+  background-color: #f3f4f6;
+}
+
+.schedule-table tbody tr:hover td {
+  background-color: #e5e7eb;
+}
+
+/* 日付の境目 */
+.schedule-table tbody tr.date-group-start td {
+  border-top: 2px solid #cbd5e1;
+}
